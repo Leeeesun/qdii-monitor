@@ -26,8 +26,8 @@ jobs:
         run: pip install --upgrade pip && pip install akshare pandas requests beautifulsoup4
 
       - name: Fetch fund quota and fee data
-              env:
-                        FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+        env:
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
         run: python scripts/fetch_funds.py
 
       - name: Commit and push if changed
@@ -37,7 +37,7 @@ jobs:
           git add data/funds.json data/fees_cache.json
           if [ -f data/etf_history.json ]; then
             git add data/etf_history.json
-        fi
+          fi
           if git diff --staged --quiet; then
             echo "No changes to commit."
           else
