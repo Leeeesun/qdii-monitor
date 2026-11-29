@@ -33,6 +33,9 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add data/funds.json data/fees_cache.json
+          if [ -f data/etf_history.json ]; then
+            git add data/etf_history.json
+        fi
           if git diff --staged --quiet; then
             echo "No changes to commit."
           else
