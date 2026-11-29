@@ -4,7 +4,12 @@ async function sendBark(settings, title, body) {
 
   // 兼容直接把完整链接（如 https://bark.youranzi.de/你的Key）填在 barkUrl 的情况
   if (!key) {
-    const u = new URL(baseUrl);
+    let u;
+    try {
+      u = new URL(baseUrl);
+    } catch {
+      throw new Error("Bark 推送地址格式无效");
+    }
     const parts = u.pathname.split("/").filter(Boolean);
     if (parts.length >= 1) {
       key = parts[0];
@@ -21,7 +26,8 @@ async function sendBark(settings, title, body) {
       title,
       body,
       group: "QDII监控"
-    })
+    }),
+    signal: AbortSignal.timeout(10000)
   });
   if (!res.ok) {
     const txt = await res.text();
@@ -45,7 +51,15 @@ export async function onRequestPost({ request, env }) {
   if (!rawSettings) {
     return Response.json({ ok: true, msg: "尚未在网页端保存推送配置，跳过" });
   }
-  const settings = JSON.parse(rawSettings);
+  let settings;
+  try {
+    settings = JSON.parse(rawSettings);
+  } catch {
+    return Response.json({ ok: false, msg: "push_settings 配置格式损坏" }, { status: 500 });
+  }
+  if (!settings || typeof settings !== "object") {
+    return Response.json({ ok: false, msg: "push_settings 配置无效" }, { status: 500 });
+  }
   const origin = new URL(request.url).origin;
 
   try {
@@ -54,25 +68,32 @@ export async function onRequestPost({ request, env }) {
       if (settings.quotaEnabled === false) {
         return Response.json({ ok: true, msg: "额度变化提醒已关闭，跳过" });
       }
-      const res = await fetch(`${origin}/data/funds.json?t=${Date.now()}`);
+      const res = await fetch(`${origin}/data/funds.json`, { cache: "no-cache", signal: AbortSignal.timeout(10000) });
       if (!res.ok) throw new Error(`读取 funds.json 失败 (${res.status})`);
       const data = await res.json();
       const offFunds = Array.isArray(data)
         ? data
         : [
-            ...(Array.isArray(data.nasdaq) ? data.nasdaq.map(x => ({ ...x, _pool: "纳指" })) : []),
-            ...(Array.isArray(data.sp500) ? data.sp500.map(x => ({ ...x, _pool: "标普" })) : []),
-            ...(Array.isArray(data.funds) ? data.funds : []),
-            ...(Array.isArray(data.list) ? data.list : [])
+            ...(Array.isArray(data?.nasdaq) ? data.nasdaq.map(x => ({ ...x, _pool: "纳指" })) : []),
+            ...(Array.isArray(data?.sp500) ? data.sp500.map(x => ({ ...x, _pool: "标普" })) : []),
+            ...(Array.isArray(data?.funds) ? data.funds : []),
+            ...(Array.isArray(data?.list) ? data.list : [])
           ];
 
       const prevRaw = await env.AUTH_KV.get("snapshot_quota");
-      const prevMap = prevRaw ? JSON.parse(prevRaw) : null;
+      let prevMap = null;
+      if (prevRaw) {
+        try {
+          const parsed = JSON.parse(prevRaw);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) prevMap = parsed;
+        } catch {}
+      }
       const currMap = {};
       const changes = [];
 
       // 分渠道比对：只报变了的渠道，并标明直销/代销
       for (const f of offFunds) {
+        if (!f || typeof f !== "object") continue;
         const code = f.code || f.id || f.name;
         const agencyQ = String(f.agency_limit_text ?? f.quota ?? f.limit ?? f.status ?? "");
         const directQ = String(f.direct_limit_text ?? "");
@@ -102,18 +123,23 @@ export async function onRequestPost({ request, env }) {
         }
       }
 
-      await env.AUTH_KV.put("snapshot_quota", JSON.stringify(currMap));
+      if (!Object.keys(currMap).length) {
+        return Response.json({ ok: true, msg: "funds.json 无有效基金数据，跳过" });
+      }
 
       if (!prevMap) {
+        await env.AUTH_KV.put("snapshot_quota", JSON.stringify(currMap));
         return Response.json({ ok: true, msg: `首次初始化额度快照（共 ${Object.keys(currMap).length} 只基金），下次起监测变动` });
       }
       if (!changes.length) {
+        await env.AUTH_KV.put("snapshot_quota", JSON.stringify(currMap));
         return Response.json({ ok: true, msg: "本次检查无额度变化，未推送" });
       }
 
       const details = changes.slice(0, 12).join("\n") + (changes.length > 12 ? `\n...另有 ${changes.length - 12} 项变化，请打开监控台查看` : "");
       const content = `检测到 ${changes.length} 项额度变动：\n${details}`;
       await sendBark(settings, `QDII 限额变化提醒（${changes.length}项）`, content);
+      await env.AUTH_KV.put("snapshot_quota", JSON.stringify(currMap));
       return Response.json({ ok: true, msg: `已推送 Bark：${changes.length} 项额度变动` });
     }
 
@@ -123,15 +149,18 @@ export async function onRequestPost({ request, env }) {
         return Response.json({ ok: true, msg: "场内高溢价提醒已关闭，跳过" });
       }
       const threshold = Number(settings.premiumThreshold ?? 3);
-      const res = await fetch(`${origin}/data/funds.json?t=${Date.now()}`);
+      const res = await fetch(`${origin}/data/funds.json`, { cache: "no-cache", signal: AbortSignal.timeout(10000) });
       if (!res.ok) throw new Error(`读取 funds.json 失败 (${res.status})`);
       const data = await res.json();
-      const etfs = Array.isArray(data) ? data : (data.etfs || data.funds || data.list || []);
+      const etfs = Array.isArray(data) ? data : (data?.etfs || data?.funds || data?.list || []);
 
       const alerts = [];
       for (const f of etfs) {
-        const p = Number(f.premium ?? f.premiumRate ?? f.discount_rt);
-        if (!Number.isNaN(p) && p >= threshold) {
+        if (!f || typeof f !== "object") continue;
+        const rawP = f.premium ?? f.premiumRate ?? f.discount_rt;
+        if (rawP === null || rawP === undefined || rawP === "") continue;
+        const p = Number(rawP);
+        if (Number.isFinite(p) && p >= threshold) {
           alerts.push(`${f.name || f.code} (${f.code || ""}): 溢价 ${p.toFixed(2)}%`);
         }
       }
@@ -149,9 +178,10 @@ export async function onRequestPost({ request, env }) {
       if (settings.marketEnabled === false) {
         return Response.json({ ok: true, msg: "美股收盘播报已关闭，跳过" });
       }
-      const res = await fetch(`${origin}/data/market.json?t=${Date.now()}`);
+      const res = await fetch(`${origin}/data/market.json`, { cache: "no-cache", signal: AbortSignal.timeout(10000) });
       if (!res.ok) throw new Error(`读取 market.json 失败 (${res.status})`);
       const m = await res.json();
+      if (!m || typeof m !== "object") throw new Error("market.json 数据格式无效");
       const ndx = m.summary?.ndx;
       const spx = m.summary?.spx;
       const vix = m.summary?.vix;

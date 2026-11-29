@@ -65,7 +65,9 @@ function hexToBytes(hex) {
 
 async function verifyToken(token, secret) {
   if (!token || !token.includes(".")) return null;
-  const [body, sig] = token.split(".");
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
   const sigBytes = hexToBytes(sig);
   if (!sigBytes) return null;
   const key = await crypto.subtle.importKey(
@@ -111,8 +113,19 @@ function derToP1363(der) {
 
 function bytesEqual(a, b) {
   if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
+function safeJsonParse(raw, fallback = null) {
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed ?? fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 function isSuperAdmin(username, env) {
@@ -125,7 +138,7 @@ function isSuperAdmin(username, env) {
   return u === "lesun" || extra.includes(u);
 }
 
-async function getAuthedUser(request, env) {
+async function getAuthedContext(request, env) {
   // 未配置 JWT_SECRET 时直接拒绝鉴权，绝不用硬编码默认值（fail closed）
   const secret = env.JWT_SECRET || "";
   if (!secret) return null;
@@ -134,16 +147,22 @@ async function getAuthedUser(request, env) {
   const user = await verifyToken(token, secret);
   if (!user) return null;
   user.role = isSuperAdmin(user.username, env) ? "admin" : "user";
+  let uRec = null;
   if (env.AUTH_KV) {
     try {
       const uRaw = await env.AUTH_KV.get(`user:${user.username.toLowerCase()}`);
-      if (uRaw) {
-        const uRec = JSON.parse(uRaw);
+      uRec = safeJsonParse(uRaw, null);
+      if (uRec && typeof uRec === "object") {
         user.email = uRec.email || "";
       }
     } catch {}
   }
-  return user;
+  return { user, uRec };
+}
+
+async function getAuthedUser(request, env) {
+  const ctx = await getAuthedContext(request, env);
+  return ctx ? ctx.user : null;
 }
 
 async function loadInviteRegistry(env) {
@@ -172,9 +191,19 @@ function genRandomCode(prefix = "QDII") {
 
 export async function onRequestGet(context) {
   const { request, env } = context;
-  const user = await getAuthedUser(request, env);
-  if (!user) return jsonRes({ ok: false, message: "登录已失效" }, 401);
-  return jsonRes({ ok: true, user });
+  const authCtx = await getAuthedContext(request, env);
+  if (!authCtx) return jsonRes({ ok: false, message: "登录已失效" }, 401);
+  const { user, uRec } = authCtx;
+  return jsonRes({
+    ok: true,
+    user,
+    sync: {
+      role: user.role,
+      email: (uRec && uRec.email) || user.email || "",
+      prefs: (uRec && uRec.prefs) || null,
+      favorites: uRec && Array.isArray(uRec.favorites) ? uRec.favorites : null
+    }
+  });
 }
 
 export async function onRequestPost(context) {
@@ -263,7 +292,8 @@ export async function onRequestPost(context) {
     const key = `user:${username.toLowerCase()}`;
     const recordRaw = await env.AUTH_KV.get(key);
     if (!recordRaw) return jsonRes({ ok: false, message: "账号不存在或密码错误" }, 401);
-    const record = JSON.parse(recordRaw);
+    const record = safeJsonParse(recordRaw, null);
+    if (!record || !record.salt || !record.hash) return jsonRes({ ok: false, message: "账号不存在或密码错误" }, 401);
     const hash = await hashPassword(password, record.salt);
     if (hash !== record.hash) return jsonRes({ ok: false, message: "账号不存在或密码错误" }, 401);
 
@@ -279,19 +309,15 @@ export async function onRequestPost(context) {
 
   // 3. 通行密钥列表
   if (action === "passkey_list") {
-    const curUser = await getAuthedUser(request, env);
-    if (!curUser) return jsonRes({ ok: false, message: "登录已失效" }, 401);
-
-    const uKey = `user:${curUser.username.toLowerCase()}`;
-    const uRaw = await env.AUTH_KV.get(uKey);
-    const uRec = uRaw ? JSON.parse(uRaw) : {};
+    const authCtx = await getAuthedContext(request, env);
+    if (!authCtx) return jsonRes({ ok: false, message: "登录已失效" }, 401);
+    const uRec = authCtx.uRec || {};
     const ids = Array.isArray(uRec.passkeys) ? uRec.passkeys : [];
+    const raws = await Promise.all(ids.map(id => env.AUTH_KV.get(`passkey:${id}`)));
     const list = [];
-
-    for (const id of ids) {
-      const pkRaw = await env.AUTH_KV.get(`passkey:${id}`);
-      if (pkRaw) {
-        const pk = JSON.parse(pkRaw);
+    for (const pkRaw of raws) {
+      const pk = safeJsonParse(pkRaw, null);
+      if (pk && pk.id) {
         list.push({ id: pk.id, label: pk.label || "设备通行密钥", created_at: pk.created_at || "", last_used_at: pk.last_used_at || "" });
       }
     }
@@ -308,25 +334,28 @@ export async function onRequestPost(context) {
 
     const pkRaw = await env.AUTH_KV.get(`passkey:${targetId}`);
     if (pkRaw) {
-      const pk = JSON.parse(pkRaw);
-      if (pk.username !== curUser.username) return jsonRes({ ok: false, message: "无权删除他人的通行密钥" }, 403);
+      const pk = safeJsonParse(pkRaw, null);
+      if (pk && pk.username !== curUser.username) return jsonRes({ ok: false, message: "无权删除他人的通行密钥" }, 403);
       await env.AUTH_KV.delete(`passkey:${targetId}`);
     }
 
     const uKey = `user:${curUser.username.toLowerCase()}`;
     const uRaw = await env.AUTH_KV.get(uKey);
     if (uRaw) {
-      const uRec = JSON.parse(uRaw);
-      uRec.passkeys = (uRec.passkeys || []).filter(x => x !== targetId);
-      await env.AUTH_KV.put(uKey, JSON.stringify(uRec));
+      const uRec = safeJsonParse(uRaw, null);
+      if (uRec) {
+        uRec.passkeys = (uRec.passkeys || []).filter(x => x !== targetId);
+        await env.AUTH_KV.put(uKey, JSON.stringify(uRec));
+      }
     }
     return jsonRes({ ok: true, message: "已删除通行密钥" });
   }
 
   // 5. 通行密钥：获取绑定参数
   if (action === "passkey_reg_options") {
-    const curUser = await getAuthedUser(request, env);
-    if (!curUser) return jsonRes({ ok: false, message: "请先登录后再绑定通行密钥" }, 401);
+    const authCtx = await getAuthedContext(request, env);
+    if (!authCtx) return jsonRes({ ok: false, message: "请先登录后再绑定通行密钥" }, 401);
+    const curUser = authCtx.user;
 
     const challenge = bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32)));
     await env.AUTH_KV.put(
@@ -335,8 +364,7 @@ export async function onRequestPost(context) {
       { expirationTtl: 300 }
     );
 
-    const userRaw = await env.AUTH_KV.get(`user:${curUser.username.toLowerCase()}`);
-    const userRec = userRaw ? JSON.parse(userRaw) : { passkeys: [] };
+    const userRec = authCtx.uRec || { passkeys: [] };
     return jsonRes({
       ok: true,
       options: {
@@ -396,11 +424,14 @@ export async function onRequestPost(context) {
 
       const uKey = `user:${curUser.username.toLowerCase()}`;
       const uRaw = await env.AUTH_KV.get(uKey);
-      if (uRaw) {
-        const uRec = JSON.parse(uRaw);
-        uRec.passkeys = Array.from(new Set([...(uRec.passkeys || []), id]));
-        await env.AUTH_KV.put(uKey, JSON.stringify(uRec));
-      }
+      const uRec = safeJsonParse(uRaw, null) || {
+        username: curUser.username,
+        role: curUser.role,
+        passkeys: [],
+        created_at: new Date().toISOString()
+      };
+      uRec.passkeys = Array.from(new Set([...(uRec.passkeys || []), id]));
+      await env.AUTH_KV.put(uKey, JSON.stringify(uRec));
 
       return jsonRes({ ok: true, message: "通行密钥已添加，下次可直接免密登录" });
     } catch (e) {
@@ -473,11 +504,10 @@ export async function onRequestPost(context) {
 
   // 9. 云端同步：读取当前用户的推送设置与收藏夹
   if (action === "sync_get") {
-    const curUser = await getAuthedUser(request, env);
-    if (!curUser) return jsonRes({ ok: false, message: "登录已失效" }, 401);
-    const uKey = `user:${curUser.username.toLowerCase()}`;
-    const uRaw = await env.AUTH_KV.get(uKey);
-    const uRec = uRaw ? JSON.parse(uRaw) : {};
+    const authCtx = await getAuthedContext(request, env);
+    if (!authCtx) return jsonRes({ ok: false, message: "登录已失效" }, 401);
+    const { user: curUser, uRec: existingRec } = authCtx;
+    const uRec = existingRec || {};
     return jsonRes({
       ok: true,
       role: curUser.role,
@@ -489,12 +519,16 @@ export async function onRequestPost(context) {
 
   // 10. 云端同步：保存当前用户的推送设置与/或收藏夹
   if (action === "sync_set") {
-    const curUser = await getAuthedUser(request, env);
-    if (!curUser) return jsonRes({ ok: false, message: "登录已失效" }, 401);
+    const authCtx = await getAuthedContext(request, env);
+    if (!authCtx) return jsonRes({ ok: false, message: "登录已失效" }, 401);
+    const curUser = authCtx.user;
     const uKey = `user:${curUser.username.toLowerCase()}`;
-    const uRaw = await env.AUTH_KV.get(uKey);
-    if (!uRaw) return jsonRes({ ok: false, message: "用户记录不存在" }, 404);
-    const uRec = JSON.parse(uRaw);
+    const uRec = authCtx.uRec || {
+      username: curUser.username,
+      role: curUser.role,
+      passkeys: [],
+      created_at: new Date().toISOString()
+    };
     if (body.prefs && typeof body.prefs === "object") uRec.prefs = body.prefs;
     if (Array.isArray(body.favorites)) uRec.favorites = body.favorites.slice(0, 200);
     await env.AUTH_KV.put(uKey, JSON.stringify(uRec));
@@ -613,8 +647,8 @@ export async function onRequestPost(context) {
     }
     const uKey = `user:${curUser.username.toLowerCase()}`;
     const uRaw = await env.AUTH_KV.get(uKey);
-    if (!uRaw) return jsonRes({ ok: false, message: "用户记录不存在" }, 404);
-    const uRec = JSON.parse(uRaw);
+    const uRec = safeJsonParse(uRaw, null);
+    if (!uRec || !uRec.salt || !uRec.hash) return jsonRes({ ok: false, message: "用户记录不存在" }, 404);
     const oldHash = await hashPassword(oldPass, uRec.salt);
     if (oldHash !== uRec.hash) {
       return jsonRes({ ok: false, message: "当前密码不正确" }, 401);
@@ -628,16 +662,20 @@ export async function onRequestPost(context) {
 
   // ===== 16. 登录与安全：修改绑定邮箱 =====
   if (action === "update_email") {
-    const curUser = await getAuthedUser(request, env);
-    if (!curUser) return jsonRes({ ok: false, message: "登录已失效" }, 401);
+    const authCtx = await getAuthedContext(request, env);
+    if (!authCtx) return jsonRes({ ok: false, message: "登录已失效" }, 401);
+    const curUser = authCtx.user;
     const email = String(body.email || "").trim();
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return jsonRes({ ok: false, message: "请输入有效的邮箱地址" }, 400);
     }
     const uKey = `user:${curUser.username.toLowerCase()}`;
-    const uRaw = await env.AUTH_KV.get(uKey);
-    if (!uRaw) return jsonRes({ ok: false, message: "用户记录不存在" }, 404);
-    const uRec = JSON.parse(uRaw);
+    const uRec = authCtx.uRec || {
+      username: curUser.username,
+      role: curUser.role,
+      passkeys: [],
+      created_at: new Date().toISOString()
+    };
     uRec.email = email;
     await env.AUTH_KV.put(uKey, JSON.stringify(uRec));
     return jsonRes({ ok: true, email, message: email ? "绑定邮箱已更新" : "已解绑邮箱" });

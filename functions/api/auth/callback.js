@@ -50,7 +50,10 @@ export async function onRequestGet(context) {
   const state = url.searchParams.get("state") || "";
   const cookie = request.headers.get("Cookie") || "";
   const m = cookie.match(/(?:^|;\s*)qdii_oauth_state=([^;]+)/);
-  const savedState = m ? decodeURIComponent(m[1]) : "";
+  let savedState = "";
+  if (m) {
+    try { savedState = decodeURIComponent(m[1]); } catch { savedState = ""; }
+  }
   if (!code || !state || !savedState || state !== savedState) {
     return redirectErr(url.origin, "invalid_state");
   }
@@ -64,7 +67,8 @@ export async function onRequestGet(context) {
         client_id: OAUTH_CLIENT_ID,
         client_secret: env.OAUTH_CLIENT_SECRET,
         code
-      })
+      }),
+      signal: AbortSignal.timeout(10000)
     });
     if (!tokenRes.ok) return redirectErr(url.origin, "token_failed");
     const tokenJson = await tokenRes.json();
@@ -78,7 +82,8 @@ export async function onRequestGet(context) {
   let oauthUser = null;
   try {
     const userRes = await fetch(OAUTH_USER_URL, {
-      headers: { Authorization: `Bearer ${accessToken}` }
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(10000)
     });
     if (!userRes.ok) return redirectErr(url.origin, "user_failed");
     oauthUser = await userRes.json();

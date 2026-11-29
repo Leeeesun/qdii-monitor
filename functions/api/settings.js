@@ -52,13 +52,16 @@ function hexToBytes(hex) {
 
 function bytesEqual(a, b) {
   if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
 }
 
 async function verifyToken(token, secret) {
   if (!token || !token.includes(".")) return null;
-  const [body, sig] = token.split(".");
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
   const sigBytes = hexToBytes(sig);
   if (!sigBytes) return null;
   const key = await crypto.subtle.importKey(
@@ -102,7 +105,7 @@ function parseTimeStr(str, fallbackH, fallbackM) {
   const m = String(str || "").match(/^(\d{1,2}):(\d{2})$/);
   if (!m) return { hour: fallbackH, minute: fallbackM };
   const hour = Math.min(23, Math.max(0, Number(m[1])));
-  const rawMin = Number(m[2]);
+  const rawMin = Math.min(59, Math.max(0, Number(m[2])));
   const minute = [0, 15, 30, 45].includes(rawMin) ? rawMin : Math.floor(rawMin / 15) * 15;
   return { hour, minute };
 }
@@ -114,7 +117,8 @@ function formatTimeStr(hour, minute) {
 async function fetchHubTasks(env) {
   const base = (env.CRON_HUB_BASE || "https://cron.youranzi.de").replace(/\/+$/, "");
   const res = await fetch(`${base}/api/internal/tasks?prefix=qdii-push-`, {
-    headers: { Authorization: `Bearer ${env.INTERNAL_SECRET || ""}` }
+    headers: { Authorization: `Bearer ${env.INTERNAL_SECRET || ""}` },
+    signal: AbortSignal.timeout(8000)
   });
   if (!res.ok) return {};
   const data = await res.json();
@@ -131,7 +135,8 @@ async function upsertHubTask(env, taskId, payload) {
       Authorization: `Bearer ${env.INTERNAL_SECRET || ""}`,
       "Content-Type": "application/json"
     },
-    body: JSON.stringify(payload)
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(8000)
   });
   if (!res.ok) {
     const errText = await res.text();
@@ -150,7 +155,7 @@ export async function onRequestGet({ request, env }) {
   }
 
   const raw = await env.AUTH_KV.get("push_settings");
-  const local = raw ? JSON.parse(raw) : {
+  const defaultLocal = {
     barkUrl: "",
     barkKey: "",
     premiumThreshold: 3,
@@ -161,6 +166,13 @@ export async function onRequestGet({ request, env }) {
     marketEnabled: false,
     marketTime: "06:45"
   };
+  let local = defaultLocal;
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") local = { ...defaultLocal, ...parsed };
+    } catch {}
+  }
 
   // 从调度中心拉取最新时间与开关（以调度中心为唯一数据源）
   try {
@@ -199,7 +211,15 @@ export async function onRequestPost({ request, env }) {
     return Response.json({ ok: false, message: "未配置 INTERNAL_SECRET" }, { status: 500 });
   }
 
-  const body = await request.json();
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return Response.json({ ok: false, message: "请求格式错误" }, { status: 400 });
+  }
+  if (!body || typeof body !== "object") {
+    return Response.json({ ok: false, message: "请求体不能为空" }, { status: 400 });
+  }
   const origin = new URL(request.url).origin;
   const cronUrl = `${origin}/api/cron`;
   const authHeaderJson = JSON.stringify({ Authorization: `Bearer ${env.INTERNAL_SECRET}` });
@@ -216,12 +236,12 @@ export async function onRequestPost({ request, env }) {
 
   const hubMap = await fetchHubTasks(env).catch(() => ({}));
 
-  for (const item of syncList) {
+  await Promise.all(syncList.map((item) => {
     const def = TASK_DEFS[item.id];
     const existing = hubMap[item.id];
     const { hour, minute } = parseTimeStr(item.time, def.defaultHour, def.defaultMinute);
 
-    await upsertHubTask(env, item.id, {
+    return upsertHubTask(env, item.id, {
       name: existing?.name || def.name,
       taskType: "http",
       httpMethod: "POST",
@@ -238,7 +258,7 @@ export async function onRequestPost({ request, env }) {
       holidayCountries: existing?.holidayCountries || [],
       enabled: item.enabled
     });
-  }
+  }));
 
   return Response.json({ ok: true, message: "配置已保存并同步至调度中心" });
 }

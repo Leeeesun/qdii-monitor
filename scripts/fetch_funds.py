@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import re
 import time
@@ -46,7 +47,19 @@ CACHE_FILE = "data/fees_cache.json"
 OVERRIDE_FILE = "data/direct_overrides.json"
 AGENCY_OVERRIDE_FILE = "data/agency_overrides.json"
 OUTPUT_FILE = "data/funds.json"
+ETF_HISTORY_FILE = "data/etf_history.json"
+ETF_INLINE_HISTORY_DAYS = 90
 CACHE_TTL_DAYS = 7
+
+
+def write_json_atomic(path, obj, compact=False):
+    tmp_path = f"{path}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        if compact:
+            json.dump(obj, f, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        else:
+            json.dump(obj, f, ensure_ascii=False, indent=2, allow_nan=False)
+    os.replace(tmp_path, path)
 
 
 def fetch_with_retry(func, retries=3, delay=3, **kwargs):
@@ -73,14 +86,18 @@ def parse_percent(val):
     if val is None or pd.isna(val):
         return 0.0
     m = re.search(r"([+-]?\d+(?:\.\d+)?)", str(val))
-    return round(float(m.group(1)), 4) if m else 0.0
+    if not m:
+        return 0.0
+    num = float(m.group(1))
+    return round(num, 4) if math.isfinite(num) else 0.0
 
 
 def safe_float(val, digits=2):
     if val is None or pd.isna(val) or str(val).strip() in ("", "--", "-"):
         return None
     try:
-        return round(float(str(val).replace("%", "").replace(",", "")), digits)
+        num = float(str(val).replace("%", "").replace(",", ""))
+        return round(num, digits) if math.isfinite(num) else None
     except Exception:
         return None
 
@@ -286,7 +303,7 @@ def fetch_latest_limit_notice(code, share_class, notices_cache, need_body=False)
         params = {"fundcode": code, "pageIndex": 1, "pageSize": 20, "type": notice_type}
         try:
             res = requests.get(url, params=params, headers=HEADERS, timeout=6)
-            items = res.json().get("Data", [])
+            items = (res.json() or {}).get("Data") or []
             for item in items:
                 title = item.get("TITLE", "")
                 if any(k in title for k in LIMIT_TITLE_KWS):
@@ -348,8 +365,16 @@ def fetch_pingzhong_extra(code, full_nav=False):
                 arr = arr[-120:]
             tz_bj = timezone(timedelta(hours=8))
             for item in arr:
-                d_str = datetime.fromtimestamp(item["x"] / 1000, tz_bj).strftime("%Y-%m-%d")
-                nav_map[d_str] = round(float(item["y"]), 4)
+                if not isinstance(item, dict) or item.get("x") is None or item.get("y") is None:
+                    continue
+                try:
+                    y_val = float(item["y"])
+                    if not math.isfinite(y_val):
+                        continue
+                    d_str = datetime.fromtimestamp(float(item["x"]) / 1000, tz_bj).strftime("%Y-%m-%d")
+                    nav_map[d_str] = round(y_val, 4)
+                except Exception:
+                    continue
     except Exception:
         pass
     return ret_1y, scale_yi, nav_map
@@ -426,11 +451,16 @@ def fetch_etf_kline_fast(mkt, code):
     kline = []
     try:
         res = requests.get(url, headers=HEADERS, timeout=8)
-        data = res.json().get("data", {}).get(f"{mkt}{code}", {})
+        data = ((res.json() or {}).get("data") or {}).get(f"{mkt}{code}") or {}
         rows = data.get("day") or data.get("qfqday") or []
         for r in rows:
             if len(r) >= 3:
-                kline.append((r[0], float(r[2])))
+                try:
+                    c_val = float(r[2])
+                    if math.isfinite(c_val):
+                        kline.append((str(r[0]), c_val))
+                except Exception:
+                    continue
     except Exception:
         pass
     return kline
@@ -439,6 +469,7 @@ def fetch_etf_kline_fast(mkt, code):
 def fetch_etf_list(fees_cache, today_utc):
     quotes = fetch_etf_quotes_fast()
     etf_results = []
+    etf_history = {}
 
     for meta in TRACKED_ETFS:
         code, mkt = meta["code"], meta["mkt"]
@@ -490,17 +521,25 @@ def fetch_etf_list(fees_cache, today_utc):
             prem_stats["max"] = max(tail90)
             prem_stats["percentile"] = int(round(sum(1 for v in tail90 if v <= premium) / len(tail90) * 100))
 
+        etf_history[code] = {"dates": prem_dates, "values": prem_vals}
+        inline_dates = prem_dates[-ETF_INLINE_HISTORY_DAYS:]
+        inline_vals = prem_vals[-ETF_INLINE_HISTORY_DAYS:]
         etf_results.append({
             "code": code, "name": meta["name"], "index": meta["index"],
             "price": price, "nav": latest_nav, "nav_date": latest_nav_date,
             "chg_pct": chg_pct, "premium": premium, "scale": scale_val,
             "return_1y": ret_1y, "mgmt_custody_fee": fee_info.get("mgmt_custody_fee", 0.0),
             "turnover": turnover, "detail_url": f"https://fund.eastmoney.com/{code}.html",
-            "premium_history": {"dates": prem_dates, "values": prem_vals, "stats": prem_stats}
+            "premium_history": {
+                "dates": inline_dates,
+                "values": inline_vals,
+                "stats": prem_stats,
+                "has_full_history": len(prem_dates) > ETF_INLINE_HISTORY_DAYS
+            }
         })
 
     etf_results.sort(key=lambda x: (x["premium"] if x["premium"] is not None else -999), reverse=True)
-    return etf_results
+    return etf_results, etf_history
 
 
 def build_active_top5(purchase_df, rank_df):
@@ -609,17 +648,34 @@ def main():
     agency_overrides = load_json(AGENCY_OVERRIDE_FILE, {})
 
     purchase_df = fetch_with_retry(ak.fund_purchase_em)
-    rank_df = fetch_with_retry(ak.fund_open_fund_rank_em, symbol="全部")
+    if purchase_df is None or purchase_df.empty:
+        print(f"警告：fund_purchase_em 返回空数据，保留现有 {OUTPUT_FILE} 不覆盖")
+        return False
+
+    required_p_cols = ["基金代码", "基金简称", "申购状态", "日累计限定金额", "手续费"]
+    if any(c not in purchase_df.columns for c in required_p_cols):
+        print(f"警告：fund_purchase_em 缺少必要字段，保留现有 {OUTPUT_FILE} 不覆盖")
+        return False
+
+    try:
+        rank_df = fetch_with_retry(ak.fund_open_fund_rank_em, symbol="全部")
+    except Exception:
+        rank_df = pd.DataFrame(columns=["基金代码", "近1年", "日期", "单位净值", "日增长率"])
+    if rank_df is None or rank_df.empty or "基金代码" not in rank_df.columns:
+        rank_df = pd.DataFrame(columns=["基金代码", "近1年", "日期", "单位净值", "日增长率"])
 
     purchase_df["基金代码"] = purchase_df["基金代码"].astype(str).str.zfill(6)
     rank_df["基金代码"] = rank_df["基金代码"].astype(str).str.zfill(6)
 
+    for col in ("近1年", "日期", "单位净值"):
+        if col not in rank_df.columns:
+            rank_df[col] = None
     rank_cols = ["基金代码", "近1年", "日期", "单位净值"]
     if "日增长率" in rank_df.columns:
         rank_cols.append("日增长率")
 
     df = pd.merge(
-        purchase_df[["基金代码", "基金简称", "申购状态", "日累计限定金额", "手续费"]],
+        purchase_df[required_p_cols],
         rank_df[rank_cols].drop_duplicates(subset=["基金代码"]),
         on="基金代码", how="left"
     )
@@ -730,7 +786,7 @@ def main():
                     "purchase_fee": parse_percent(row["手续费"]), "scale": None
                 }
 
-        purchase_fee = fee_info["purchase_fee"]
+        purchase_fee = fee_info.get("purchase_fee", 0.0)
         if purchase_fee == 0.0 and share_class == "A":
             fallback_fee = parse_percent(row["手续费"])
             if fallback_fee > 0:
@@ -805,7 +861,12 @@ def main():
             if scale_val is None:
                 scale_val = fb_scale
 
-        first_year_cost = round(purchase_fee + fee_info["mgmt_custody_fee"] + fee_info["service_fee"], 4)
+        mgmt_fee = fee_info.get("mgmt_fee", 0.0)
+        custody_fee = fee_info.get("custody_fee", 0.0)
+        mgmt_custody_fee = fee_info.get("mgmt_custody_fee", round(mgmt_fee + custody_fee, 4))
+        purchase_fee_orig = fee_info.get("purchase_fee_orig", 0.0)
+        service_fee = fee_info.get("service_fee", 0.0)
+        first_year_cost = round(purchase_fee + mgmt_custody_fee + service_fee, 4)
 
         record = {
             "code": code, "name": name, "share_class": share_class, "status": status_str,
@@ -814,9 +875,9 @@ def main():
             "direct_limit_text": direct_text, "direct_limit_num": direct_num,
             "direct_source": direct_source, "direct_note": direct_note,
             "return_1y": y1_val, "daily_chg": daily_chg, "scale": scale_val,
-            "mgmt_fee": fee_info["mgmt_fee"], "custody_fee": fee_info["custody_fee"],
-            "mgmt_custody_fee": fee_info["mgmt_custody_fee"], "purchase_fee": purchase_fee,
-            "purchase_fee_orig": fee_info["purchase_fee_orig"], "service_fee": fee_info["service_fee"],
+            "mgmt_fee": mgmt_fee, "custody_fee": custody_fee,
+            "mgmt_custody_fee": mgmt_custody_fee, "purchase_fee": purchase_fee,
+            "purchase_fee_orig": purchase_fee_orig, "service_fee": service_fee,
             "first_year_cost": first_year_cost,
             "nav_date": str(row["日期"]) if pd.notna(row["日期"]) else "",
             "notice_title": notice["title"], "notice_date": notice["date"],
@@ -826,20 +887,24 @@ def main():
         }
         (nasdaq_list if category == "nasdaq" else sp500_list).append(record)
 
-    sort_fn = lambda x: (-(0.5 if x["agency_limit_num"] in (-1, None) else x["agency_limit_num"]), x["first_year_cost"])
+    if not nasdaq_list and not sp500_list:
+        print(f"警告：未匹配到任何纳指/标普基金，保留现有 {OUTPUT_FILE} 不覆盖")
+        return False
+
+    sort_fn = lambda x: (-(0.5 if x["agency_limit_num"] in (-1, None) else x["agency_limit_num"]), x.get("first_year_cost") or 0.0)
     nasdaq_list.sort(key=sort_fn)
     sp500_list.sort(key=sort_fn)
 
-    etf_list = fetch_etf_list(fees_cache, today_utc)
+    etf_list, etf_history = fetch_etf_list(fees_cache, today_utc)
     active_top5 = build_active_top5(purchase_df, rank_df)
 
-    send_bark_quota_alert(changes, now_bj)
-
+    # 先原子落盘数据与缓存，再发送 Bark 推送（避免写文件失败导致重复告警或页面数据滞后）
     fees_cache["__notices__"] = notices_cache
     fees_cache["__last_limits__"] = new_limits
     fees_cache["__normal_limits__"] = normal_limits
-    with open(CACHE_FILE, "w", encoding="utf-8") as f:
-        json.dump(fees_cache, f, ensure_ascii=False, indent=2)
+    write_json_atomic(CACHE_FILE, fees_cache, compact=False)
+
+    write_json_atomic(ETF_HISTORY_FILE, etf_history, compact=True)
 
     output = {
         "updated_at": now_bj.strftime("%Y-%m-%d %H:%M:%S"),
@@ -848,8 +913,17 @@ def main():
         "etfs": etf_list,
         "active_top5": active_top5
     }
-    with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
-        json.dump(output, f, ensure_ascii=False, indent=2)
+    write_json_atomic(OUTPUT_FILE, output, compact=True)
+
+    dedup_changes = []
+    seen_changes = set()
+    for c in changes:
+        k = (c.get("code"), c.get("channel"), c.get("old"), c.get("new"))
+        if k not in seen_changes:
+            seen_changes.add(k)
+            dedup_changes.append(c)
+    send_bark_quota_alert(dedup_changes, now_bj)
+    return True
 
 
 if __name__ == "__main__":

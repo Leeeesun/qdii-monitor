@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import re
 from datetime import datetime, timezone, timedelta
@@ -32,15 +33,33 @@ def get_close_series(ticker, period="18mo", interval="1d"):
         return pd.Series(dtype=float)
 
 
+def write_json_atomic(path, obj, compact=False):
+    tmp_path = f"{path}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        if compact:
+            json.dump(obj, f, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        else:
+            json.dump(obj, f, ensure_ascii=False, indent=2, allow_nan=False)
+    os.replace(tmp_path, path)
+
+
 def calc_rsi(series, period=14):
+    if series is None or len(series) < period + 1:
+        return None
     delta = series.diff()
     gain = delta.clip(lower=0)
     loss = -delta.clip(upper=0)
     avg_gain = gain.ewm(alpha=1 / period, min_periods=period).mean()
     avg_loss = loss.ewm(alpha=1 / period, min_periods=period).mean()
-    rs = avg_gain / avg_loss.replace(0, np.nan)
-    rsi = 100 - (100 / (1 + rs))
-    return round(float(rsi.iloc[-1]), 2)
+    last_gain = float(avg_gain.iloc[-1])
+    last_loss = float(avg_loss.iloc[-1])
+    if not (math.isfinite(last_gain) and math.isfinite(last_loss)):
+        return None
+    if last_loss == 0:
+        return 100.0 if last_gain > 0 else 50.0
+    rs = last_gain / last_loss
+    rsi_val = 100 - (100 / (1 + rs))
+    return round(float(rsi_val), 2) if math.isfinite(rsi_val) else None
 
 
 def fetch_cnn_fear_greed():
@@ -82,10 +101,12 @@ def fetch_etf_pe(symbol, fallback):
 
 
 def period_return(series, trading_days):
-    if len(series) <= trading_days:
+    if series is None or len(series) <= trading_days:
         return None
     cur = float(series.iloc[-1])
     prev = float(series.iloc[-1 - trading_days])
+    if not (math.isfinite(cur) and math.isfinite(prev)) or prev == 0:
+        return None
     return round((cur - prev) / prev * 100, 2)
 
 
@@ -104,23 +125,23 @@ def downsample_indices(n, max_points=320, keep_idx=None):
 
 def build_drawdown_series(close_series, days=252, max_points=320):
     sub = close_series.tail(days) if days is not None else close_series
+    sub = sub.dropna()
     if sub.empty:
-        return {"dates": [], "prices": [], "drawdowns": [], "current_dd": 0.0, "max_dd": 0.0, "max_dd_date": "", "peak_price": 0.0}
-    rolling_max = sub.cummax()
-    dd = ((sub - rolling_max) / rolling_max * 100).round(2)
+        return {"dates": [], "drawdowns": [], "current_dd": 0.0, "max_dd": 0.0, "max_dd_date": "", "peak_price": 0.0}
+    rolling_max = sub.cummax().replace(0, np.nan)
+    dd = ((sub - rolling_max) / rolling_max * 100).fillna(0.0).round(2)
     dates = [idx.strftime("%Y-%m-%d") for idx in sub.index]
-    prices = [round(float(v), 2) for v in sub.values]
-    dd_vals = [float(v) for v in dd.values]
+    dd_vals = [float(v) if math.isfinite(float(v)) else 0.0 for v in dd.values]
     max_dd = min(dd_vals)
     max_idx = dd_vals.index(max_dd)
     max_dd_date = dates[max_idx]
-    peak_price = round(float(rolling_max.iloc[-1]), 2)
+    peak_raw = float(rolling_max.iloc[-1]) if pd.notna(rolling_max.iloc[-1]) else 0.0
+    peak_price = round(peak_raw, 2) if math.isfinite(peak_raw) else 0.0
     current_dd = dd_vals[-1]
 
     keep = downsample_indices(len(dates), max_points=max_points, keep_idx=max_idx)
     return {
         "dates": [dates[i] for i in keep],
-        "prices": [prices[i] for i in keep],
         "drawdowns": [dd_vals[i] for i in keep],
         "current_dd": current_dd,
         "max_dd": max_dd,
@@ -169,6 +190,8 @@ def build_compare_window(ndx_s, spx_s, days=15, max_points=260):
     keep = downsample_indices(len(common), max_points=max_points)
     sub_idx = [common[i] for i in keep]
     n0, s0 = float(ndx_s.loc[sub_idx[0]]), float(spx_s.loc[sub_idx[0]])
+    if n0 == 0 or s0 == 0:
+        return {"dates": [], "ndx": [], "spx": []}
     fmt = "%m/%d" if (days is not None and days <= 90) else "%Y-%m-%d"
     return {
         "dates": [d.strftime(fmt) for d in sub_idx],
@@ -202,9 +225,13 @@ def build_fx_impact():
         return None
 
     def calc_one(col):
-        usd_idx = (df[col] / df[col].iloc[0] * 100).round(1)
+        base_usd = float(df[col].iloc[0])
         cny_raw = df[col] * df["fx"]
-        cny_idx = (cny_raw / cny_raw.iloc[0] * 100).round(1)
+        base_cny = float(cny_raw.iloc[0])
+        if base_usd == 0 or base_cny == 0:
+            return {"usd": [], "cny": [], "usd_gain": 0.0, "cny_gain": 0.0, "fx_contrib": 0.0}
+        usd_idx = (df[col] / base_usd * 100).round(1)
+        cny_idx = (cny_raw / base_cny * 100).round(1)
         usd_gain = round(float(usd_idx.iloc[-1] - 100), 1)
         cny_gain = round(float(cny_idx.iloc[-1] - 100), 1)
         return {
@@ -243,9 +270,16 @@ def make_indicator(name, value_text, rule, detail, value, green_cond, red_cond):
 
 
 def generate_rule_commentary(summary, mag7_list, overall_light, ndx_dd, ma200_bias, tnx_chg_bp):
-    ndx = summary["ndx"]
-    spx = summary["spx"]
-    dir_word = "收涨" if ndx["chg_pct"] >= 0 else "收跌"
+    ndx = summary.get("ndx") or {}
+    spx = summary.get("spx") or {}
+    ndx_chg = ndx.get("chg_pct") if ndx.get("chg_pct") is not None else 0.0
+    spx_chg = spx.get("chg_pct") if spx.get("chg_pct") is not None else 0.0
+    ndx_close = ndx.get("close") if ndx.get("close") is not None else 0.0
+    tnx_close = (summary.get("tnx") or {}).get("close")
+    tnx_close = tnx_close if tnx_close is not None else 0.0
+    tnx_bp = tnx_chg_bp if tnx_chg_bp is not None else 0.0
+    ndx_dd_val = ndx_dd if ndx_dd is not None else 0.0
+    dir_word = "收涨" if ndx_chg >= 0 else "收跌"
 
     mag_desc = ""
     if mag7_list:
@@ -254,17 +288,19 @@ def generate_rule_commentary(summary, mag7_list, overall_light, ndx_dd, ma200_bi
         mag_desc = f"权重科技股方面，{leader['name']}({leader['symbol']}) 领涨 {leader['chg_pct']:+.2f}%，{laggard['name']}({laggard['symbol']}) 表现相对偏弱（{laggard['chg_pct']:+.2f}%）。"
 
     rate_desc = (
-        f"10年期美债收益率回落 {abs(tnx_chg_bp):.1f} bp 至 {summary['tnx']['close']:.2f}%，对科技股估值形成支撑"
-        if tnx_chg_bp <= 0
-        else f"10年期美债收益率上行 {abs(tnx_chg_bp):.1f} bp 至 {summary['tnx']['close']:.2f}%，对高估值成长股构成一定压制"
+        f"10年期美债收益率回落 {abs(tnx_bp):.1f} bp 至 {tnx_close:.2f}%，对科技股估值形成支撑"
+        if tnx_bp <= 0
+        else f"10年期美债收益率上行 {abs(tnx_bp):.1f} bp 至 {tnx_close:.2f}%，对高估值成长股构成一定压制"
     )
 
-    if ndx_dd <= -10:
-        pos_desc = f"当前纳指100较近一年高点回撤 {ndx_dd:.2f}%，已进入中深度回调区域，左侧分批布局赔率较高。"
-    elif ndx_dd <= -3:
-        pos_desc = f"当前纳指100较近一年高点回撤 {ndx_dd:.2f}%，处于常规震荡消化区间，适合保持既有定投节奏。"
+    if ndx_dd_val <= -10:
+        pos_desc = f"当前纳指100较近一年高点回撤 {ndx_dd_val:.2f}%，已进入中深度回调区域，左侧分批布局赔率较高。"
+    elif ndx_dd_val <= -3:
+        pos_desc = f"当前纳指100较近一年高点回撤 {ndx_dd_val:.2f}%，处于常规震荡消化区间，适合保持既有定投节奏。"
     else:
-        pos_desc = f"当前纳指100距离近一年高点仅差 {abs(ndx_dd):.2f}%，趋势强劲但短期安全边际偏薄，追高需控制单笔仓位。"
+        pos_desc = f"当前纳指100距离近一年高点仅差 {abs(ndx_dd_val):.2f}%，趋势强劲但短期安全边际偏薄，追高需控制单笔仓位。"
+
+    bias_desc = f"指数现价较200日均线乖离率为 {ma200_bias:+.2f}%。" if ma200_bias is not None else "指数200日均线数据暂缺。"
 
     light_map = {
         "green": "综合情绪亮起绿灯，市场恐慌情绪升温，可重点关注下方高额度、低费率基金适度增加定投额。",
@@ -274,11 +310,11 @@ def generate_rule_commentary(summary, mag7_list, overall_light, ndx_dd, ma200_bi
 
     return {
         "source": "rule",
-        "headline": f"纳指100{dir_word} {abs(ndx['chg_pct']):.2f}%，报 {ndx['close']:,.2f} 点",
+        "headline": f"纳指100{dir_word} {abs(ndx_chg):.2f}%，报 {ndx_close:,.2f} 点",
         "paragraphs": [
-            f"行情概览：隔夜纳斯达克100指数{dir_word} {abs(ndx['chg_pct']):.2f}%（标普500变动 {spx['chg_pct']:+.2f}%）。{mag_desc}宏观层面，{rate_desc}。",
-            f"技术与水位：指数现价较200日均线乖离率为 {ma200_bias:+.2f}%。{pos_desc}",
-            f"定投参考：{light_map[overall_light]}"
+            f"行情概览：隔夜纳斯达克100指数{dir_word} {abs(ndx_chg):.2f}%（标普500变动 {spx_chg:+.2f}%）。{mag_desc}宏观层面，{rate_desc}。",
+            f"技术与水位：{bias_desc}{pos_desc}",
+            f"定投参考：{light_map.get(overall_light, light_map['yellow'])}"
         ]
     }
 
@@ -327,13 +363,19 @@ def main():
     # 拉取全历史日线以支持 15天/30天/90天/365天/全部 以及 近252日/3年/5年/10年/成立以来 回撤图谱
     ndx_s = get_close_series("^NDX", "max")
     spx_s = get_close_series("^GSPC", "max")
+    if len(ndx_s) < 2 or len(spx_s) < 2:
+        print(f"警告：核心指数数据不足（NDX={len(ndx_s)}, SPX={len(spx_s)}），保留现有 {OUTPUT_FILE} 不覆盖")
+        return False
+
     vix_s = get_close_series("^VIX", "3mo")
     vxn_s = get_close_series("^VXN", "3mo")
     tnx_s = get_close_series("^TNX", "1mo")
 
     def latest_stat(s):
+        if s is None or len(s) < 2:
+            return {"close": None, "chg_pct": None, "date": "", "ret_1y": None, "ret_6m": None, "ret_1m": None, "ret_15d": None}
         cur, prev = float(s.iloc[-1]), float(s.iloc[-2])
-        chg_pct = round((cur - prev) / prev * 100, 2)
+        chg_pct = round((cur - prev) / prev * 100, 2) if prev != 0 else 0.0
         return {
             "close": round(cur, 2),
             "chg_pct": chg_pct,
@@ -347,7 +389,8 @@ def main():
     ndx_stat = latest_stat(ndx_s)
     spx_stat = latest_stat(spx_s)
     vix_val = round(float(vix_s.iloc[-1]), 2) if not vix_s.empty else None
-    vix_chg = round((float(vix_s.iloc[-1]) - float(vix_s.iloc[-2])) / float(vix_s.iloc[-2]) * 100, 2) if len(vix_s) >= 2 else None
+    vix_prev = float(vix_s.iloc[-2]) if len(vix_s) >= 2 else 0.0
+    vix_chg = round((float(vix_s.iloc[-1]) - vix_prev) / vix_prev * 100, 2) if len(vix_s) >= 2 and vix_prev != 0 else None
     vxn_val = round(float(vxn_s.iloc[-1]), 2) if not vxn_s.empty else None
     tnx_cur = round(float(tnx_s.iloc[-1]), 2) if not tnx_s.empty else 0.0
     tnx_chg_bp = round(float(tnx_s.iloc[-1] - tnx_s.iloc[-2]) * 100, 1) if len(tnx_s) >= 2 else 0.0
@@ -360,12 +403,16 @@ def main():
     for sym, cn_name in MAG7.items():
         s = get_close_series(sym, "5d")
         if len(s) >= 2:
-            pct = round((float(s.iloc[-1]) - float(s.iloc[-2])) / float(s.iloc[-2]) * 100, 2)
-            mag7_list.append({"symbol": sym, "name": cn_name, "close": round(float(s.iloc[-1]), 2), "chg_pct": pct})
+            prev_p = float(s.iloc[-2])
+            if prev_p != 0:
+                pct = round((float(s.iloc[-1]) - prev_p) / prev_p * 100, 2)
+                mag7_list.append({"symbol": sym, "name": cn_name, "close": round(float(s.iloc[-1]), 2), "chg_pct": pct})
 
-    ma200 = float(ndx_s.rolling(200).mean().iloc[-1])
-    ma60 = float(ndx_s.rolling(60).mean().iloc[-1])
-    ma200_bias = round((ndx_stat["close"] - ma200) / ma200 * 100, 2)
+    ma200_raw = float(ndx_s.rolling(200, min_periods=1).mean().iloc[-1]) if not ndx_s.empty else None
+    ma60_raw = float(ndx_s.rolling(60, min_periods=1).mean().iloc[-1]) if not ndx_s.empty else None
+    ma200 = round(ma200_raw, 2) if ma200_raw is not None and math.isfinite(ma200_raw) and ma200_raw > 0 else None
+    ma60 = round(ma60_raw, 2) if ma60_raw is not None and math.isfinite(ma60_raw) and ma60_raw > 0 else None
+    ma200_bias = round((ndx_stat["close"] - ma200) / ma200 * 100, 2) if (ma200 and ndx_stat["close"] is not None) else None
     rsi14 = calc_rsi(ndx_s, 14)
 
     ndx_dd_views = build_drawdown_views(ndx_s)
@@ -377,6 +424,11 @@ def main():
     fg = fetch_cnn_fear_greed()
     fg_score = fg["score"]
 
+    ma_detail = (
+        f"200日均线 {ma200:,.0f} / 60日均线 {ma60:,.0f}"
+        if (ma200 is not None and ma60 is not None)
+        else "均线数据暂缺"
+    )
     indicators = [
         make_indicator("CNN 恐慌与贪婪指数", f"{fg_score}" if fg_score is not None else "暂缺",
                        "绿灯: <35 | 黄灯: 35-65 | 红灯: >65", f"当前情绪评级：{fg['rating'] or '未获取'}",
@@ -384,10 +436,10 @@ def main():
         make_indicator("纳指波动率 (VXN)", f"{vxn_val}" if vxn_val is not None else "暂缺",
                        "绿灯: >25 | 黄灯: 16-25 | 红灯: <16", "反映市场对纳指100未来30天波动的恐慌定价",
                        vxn_val, lambda v: v > 25, lambda v: v < 16),
-        make_indicator("纳指100 年线乖离率", f"{ma200_bias:+.2f}%",
-                       "绿灯: <0% | 黄灯: 0%-12% | 红灯: >12%", f"200日均线 {ma200:,.0f} / 60日均线 {ma60:,.0f}",
+        make_indicator("纳指100 年线乖离率", f"{ma200_bias:+.2f}%" if ma200_bias is not None else "暂缺",
+                       "绿灯: <0% | 黄灯: 0%-12% | 红灯: >12%", ma_detail,
                        ma200_bias, lambda v: v < 0, lambda v: v > 12),
-        make_indicator("纳指100 强弱指标 (RSI14)", f"{rsi14}",
+        make_indicator("纳指100 强弱指标 (RSI14)", f"{rsi14}" if rsi14 is not None else "暂缺",
                        "绿灯: <35 | 黄灯: 35-70 | 红灯: >70", "衡量短期超买与超卖动能",
                        rsi14, lambda v: v < 35, lambda v: v > 70),
         make_indicator("年度动态回撤深度", f"{ndx_dd_data['current_dd']:.2f}%",
@@ -412,8 +464,8 @@ def main():
         "vix": {"close": vix_val, "chg_pct": vix_chg, "date": vix_s.index[-1].strftime("%Y-%m-%d") if not vix_s.empty else ""},
         "fear_greed": fg,
         "pe": {"spx": spx_pe, "spx_pct": spx_pe_pct, "ndx": ndx_pe},
-        "ma200": round(ma200, 2),
-        "ma60": round(ma60, 2)
+        "ma200": ma200,
+        "ma60": ma60
     }
 
     ai_payload = {
@@ -446,8 +498,8 @@ def main():
         "fx_impact": build_fx_impact()
     }
 
-    with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
-        json.dump(output, f, ensure_ascii=False, indent=2)
+    write_json_atomic(OUTPUT_FILE, output, compact=True)
+    return True
 
 
 if __name__ == "__main__":

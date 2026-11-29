@@ -4,14 +4,6 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>QDII 监控台 · 美股纳指/标普基金与ETF溢价追踪</title>
-  <script src="https://cdn.staticfile.net/chart.js/4.4.3/chart.umd.min.js"></script>
-  <script>
-    if (!window.Chart) {
-      var s = document.createElement("script");
-      s.src = "https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js";
-      document.head.appendChild(s);
-    }
-  </script>
   <style>
     :root {
       --bg: #f5f7fb;
@@ -1119,7 +1111,7 @@
           <span>通行密钥一键登录</span>
         </button>
         <a href="/api/auth/oauth" class="btn-passkey" style="margin-top:10px;text-decoration:none;">
-          <img src="https://auth.youranzi.de/logo-mark.svg?size=20" width="20" height="20" alt="YOURANZI.DE" style="display:block;">
+          <img src="https://auth.youranzi.de/logo-mark.svg?size=20" width="20" height="20" alt="YOURANZI.DE" loading="lazy" decoding="async" style="display:block;">
           <span>使用 YOURANZI.DE 统一账号登录</span>
         </a>
       </div>
@@ -2109,13 +2101,24 @@
       ]
     };
 
+    function loadSavedFavs() {
+      try {
+        const parsed = JSON.parse(localStorage.getItem(FAV_KEY) || "[]");
+        return new Set(Array.isArray(parsed) ? parsed : []);
+      } catch {
+        return new Set();
+      }
+    }
+
     const state = {
       authMode: "login", page: "home",
       raw: { nasdaq: [], sp500: [], etfs: [], active_top5: [] },
       market: null, charts: {},
       activeDd: "ndx", activeDdRange: "252d", activeCmpRange: "90d", activeHomeEtfRange: "90", activeEtfPremRange: "90", activeHold: "ndx", activeFx: "ndx", activeYr: "both", activePeRange: 10,
-      loaded: false,
-      favs: new Set(JSON.parse(localStorage.getItem(FAV_KEY) || "[]")),
+      loaded: false, fundsLoaded: false, marketLoaded: false,
+      etfFullHistory: null, etfFullHistoryPromise: null,
+      prefetchedFunds: null, prefetchedMarket: null,
+      favs: loadSavedFavs(),
       compare: [],
       sec: {
         nasdaq: { search: "", quick: "all", mergeAC: true, showDetail: window.innerWidth > 768, sortKey: "agency_limit_num", sortDir: "desc", page: 1 },
@@ -2158,8 +2161,99 @@
       }, 2400);
     }
 
+    const CHART_CDN_URLS = [
+      "https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js",
+      "https://cdn.staticfile.net/chart.js/4.4.3/chart.umd.min.js"
+    ];
+    let chartJsPromise = null;
+
+    function loadScriptWithTimeout(url, timeoutMs = 4500) {
+      return new Promise((resolve, reject) => {
+        if (typeof window.Chart === "function") { resolve(true); return; }
+        const s = document.createElement("script");
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          s.onload = s.onerror = null;
+          reject(new Error("timeout"));
+        }, timeoutMs);
+        s.src = url;
+        s.async = true;
+        s.onload = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (typeof window.Chart === "function") resolve(true);
+          else reject(new Error("Chart missing"));
+        };
+        s.onerror = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error("load error"));
+        };
+        document.head.appendChild(s);
+      });
+    }
+
+    function ensureChartJs() {
+      if (typeof window.Chart === "function") return Promise.resolve(true);
+      if (chartJsPromise) return chartJsPromise;
+      chartJsPromise = (async () => {
+        for (const url of CHART_CDN_URLS) {
+          try {
+            await loadScriptWithTimeout(url, 4500);
+            if (typeof window.Chart === "function") {
+              rerenderVisibleCharts();
+              const fcModal = document.getElementById("fundChartModal");
+              if (fcModal && !fcModal.classList.contains("hidden") && fcState.item) renderFundChartModal();
+              return true;
+            }
+          } catch {}
+        }
+        chartJsPromise = null;
+        return false;
+      })();
+      return chartJsPromise;
+    }
+
+    async function fetchWithTimeout(url, options = {}, timeoutMs = 12000) {
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+      try {
+        return await fetch(url, controller ? { ...options, signal: controller.signal } : options);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+
+    async function fetchJsonWithRetry(url, options = {}, { retries = 2, timeoutMs = 12000 } = {}) {
+      let lastErr = null;
+      for (let attempt = 0; attempt <= retries; attempt++) {
+        try {
+          const res = await fetchWithTimeout(url, options, timeoutMs);
+          if (!res.ok) {
+            const err = new Error(`HTTP ${res.status}`);
+            err.status = res.status;
+            if (res.status >= 400 && res.status < 500 && res.status !== 429) throw err;
+            throw err;
+          }
+          return await res.json();
+        } catch (err) {
+          lastErr = err;
+          if (err && err.status >= 400 && err.status < 500 && err.status !== 429) break;
+          if (attempt < retries) {
+            await new Promise(r => setTimeout(r, 400 * (attempt + 1)));
+          }
+        }
+      }
+      throw lastErr || new Error("fetch failed");
+    }
+
     function destroyChart(key) { if (state.charts[key]) { state.charts[key].destroy(); state.charts[key] = null; } }
     function rerenderVisibleCharts() {
+      if (typeof window.Chart !== "function") { ensureChartJs(); return; }
       if (state.page === "home") {
         if (state.market) {
           render15dChart(); renderMonthlyChart(); renderDrawdownChart(state.activeDd); renderFxChart(state.activeFx);
@@ -2186,11 +2280,13 @@
         const errCode = decodeURIComponent(h.slice("#oauth_error=".length));
         const errMap = {
           missing_secret: "未在 Cloudflare Pages 配置 OAUTH_CLIENT_SECRET 环境变量",
+          missing_jwt_secret: "未在 Cloudflare Pages 配置 JWT_SECRET 环境变量",
           invalid_state: "登录状态校验失败（Cookie 丢失或过期），请重新点击登录",
           token_failed: "换取令牌失败，请核对 OAUTH_CLIENT_SECRET 与回调地址",
           token_error: "连接统一认证中心换取令牌异常",
           empty_token: "统一认证中心未返回有效令牌",
           user_failed: "获取统一认证用户信息失败",
+          user_error: "连接统一认证中心获取用户信息异常",
           unauthorized_user: "该账号无权登录管理后台",
           access_denied: "已取消统一认证授权"
         };
@@ -2243,7 +2339,7 @@
       };
       try {
         const res = await fetch("/api/auth", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.ok) showAuthMsg(data.message || "验证失败");
         else { localStorage.setItem(TOKEN_KEY, data.token); localStorage.setItem("yrz_login_via", "local"); enterApp(data.user); }
       } catch { showAuthMsg("无法连接鉴权接口"); }
@@ -2447,7 +2543,7 @@
       try {
         const res = await fetch("/api/settings", { headers });
         if (!res.ok) return null;
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (!data || !data.ok || !data.settings) return null;
         const merged = mergeHubSettingsIntoPrefs(getPrefs(), data.settings);
         localStorage.setItem(PREF_KEY, JSON.stringify(merged));
@@ -2744,8 +2840,8 @@
       wrap.innerHTML = filtered.map(inv => {
         const isUsed = inv.status === "used";
         const tag = isUsed ? `<span class="tag tag-stop">已使用</span>` : `<span class="tag tag-ok">未使用</span>`;
-        const usedAt = inv.used_at ? inv.used_at.replace("T", " ").slice(0, 16) : "";
-        const createdAt = inv.created_at ? inv.created_at.replace("T", " ").slice(0, 16) : "";
+        const usedAt = inv.used_at ? fmtLocalTime(inv.used_at) : "";
+        const createdAt = inv.created_at ? fmtLocalTime(inv.created_at) : "";
         const usageLine = isUsed
           ? `使用账号：<strong>${inv.used_by || "未知"}</strong>${usedAt ? " · 使用时间 " + usedAt : ""}`
           : `来源：${inv.created_by || "管理员"}${createdAt ? " · 创建于 " + createdAt : ""}`;
@@ -2912,6 +3008,7 @@
       a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
       a.download = "qdii_invite_codes.csv";
       a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     });
 
     // 登录与安全：修改密码、修改绑定邮箱、GitHub/Google 绑定按钮
@@ -2990,18 +3087,55 @@
       form.submit();
     });
 
+    function hasLikelyValidToken(token) {
+      if (!token || !token.includes(".")) return false;
+      try {
+        const body = token.split(".")[0];
+        const pad = body.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (body.length % 4)) % 4);
+        const payload = JSON.parse(atob(pad));
+        return !!(payload && typeof payload.exp === "number" && Date.now() < payload.exp);
+      } catch {
+        return false;
+      }
+    }
+
     async function checkSession() {
       const token = localStorage.getItem(TOKEN_KEY);
       if (!token) {
         document.getElementById("authScreen").classList.remove("hidden");
         return;
       }
-      try {
-        const res = await fetch("/api/auth", { headers: { Authorization: `Bearer ${token}` } });
-        if (res.ok) { const d = await res.json(); if (d.ok && d.user) { enterApp(d.user); return; } }
-      } catch {}
-      localStorage.removeItem(TOKEN_KEY);
+      // 仅作预取提示（不绕过服务端鉴权）：与 /api/auth 并行预拉静态数据，消除串行等待
+      if (hasLikelyValidToken(token)) {
+        state.prefetchedMarket = fetchJsonWithRetry("./data/market.json", { cache: "no-cache" }, { retries: 2, timeoutMs: 12000 }).catch(() => null);
+        state.prefetchedFunds = fetchJsonWithRetry("./data/funds.json", { cache: "no-cache" }, { retries: 2, timeoutMs: 12000 }).catch(() => null);
+      }
+      let lastNetworkErr = false;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const res = await fetchWithTimeout("/api/auth", { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" }, 8000);
+          if (res.ok) {
+            const d = await res.json().catch(() => ({}));
+            if (d.ok && d.user) { enterApp(d.user, d.sync || null); return; }
+            localStorage.removeItem(TOKEN_KEY);
+            document.getElementById("authScreen").classList.remove("hidden");
+            return;
+          }
+          if (res.status === 401 || res.status === 403) {
+            localStorage.removeItem(TOKEN_KEY);
+            document.getElementById("authScreen").classList.remove("hidden");
+            return;
+          }
+          lastNetworkErr = true;
+        } catch {
+          lastNetworkErr = true;
+        }
+        if (attempt === 0) await new Promise(r => setTimeout(r, 400));
+      }
       document.getElementById("authScreen").classList.remove("hidden");
+      if (lastNetworkErr) {
+        showAuthMsg("网络连接异常，暂时无法验证登录状态，请刷新页面重试", "error");
+      }
     }
     function switchPage(p, updateHash = true) {
       state.page = p;
@@ -3052,33 +3186,38 @@
       }
     }
 
+    function applyCloudSyncData(data) {
+      if (!data || typeof data !== "object") return;
+      if (state.user) {
+        if (data.role) state.user.role = data.role;
+        if (typeof data.email === "string") state.user.email = data.email;
+        applyAdminVisibility(state.user);
+        const emailInp = document.getElementById("bindEmailInput");
+        if (emailInp && typeof data.email === "string") emailInp.value = data.email;
+      }
+      if (Array.isArray(data.favorites)) {
+        state.favs = new Set(data.favorites);
+        localStorage.setItem(FAV_KEY, JSON.stringify([...state.favs]));
+      }
+      if (data.prefs && typeof data.prefs === "object") {
+        localStorage.setItem(PREF_KEY, JSON.stringify(data.prefs));
+        if (data.prefs.colOrder) localStorage.setItem(COL_ORDER_KEY, JSON.stringify(data.prefs.colOrder));
+        fillSettingsForm(getPrefs());
+      }
+    }
+
     async function syncFromCloud() {
       const token = localStorage.getItem(TOKEN_KEY);
       if (!token) return;
       try {
-        const res = await fetch("/api/auth", {
+        const res = await fetchWithTimeout("/api/auth", {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
           body: JSON.stringify({ action: "sync_get" })
-        });
-        const data = await res.json();
+        }, 8000);
+        const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.ok) return;
-        if (state.user) {
-          if (data.role) state.user.role = data.role;
-          if (typeof data.email === "string") state.user.email = data.email;
-          applyAdminVisibility(state.user);
-          const emailInp = document.getElementById("bindEmailInput");
-          if (emailInp && typeof data.email === "string") emailInp.value = data.email;
-        }
-        if (Array.isArray(data.favorites)) {
-          state.favs = new Set(data.favorites);
-          localStorage.setItem(FAV_KEY, JSON.stringify([...state.favs]));
-        }
-        if (data.prefs && typeof data.prefs === "object") {
-          localStorage.setItem(PREF_KEY, JSON.stringify(data.prefs));
-          if (data.prefs.colOrder) localStorage.setItem(COL_ORDER_KEY, JSON.stringify(data.prefs.colOrder));
-          fillSettingsForm(getPrefs());
-        }
+        applyCloudSyncData(data);
       } catch {}
     }
 
@@ -3112,88 +3251,124 @@
       if (p === "home") {
         if (!state.pageInited.home) {
           state.pageInited.home = true;
-          renderPeHighTable("spx");
-          renderPeRefChart(10);
-          renderYearlyChart("both");
-          renderGrowthChart();
           ensureMarketLoaded();
-          ensureFundsLoaded().then(() => renderHomeExtras());
+          ensureFundsLoaded();
+          renderPeHighTable("spx");
+          ensureChartJs();
+          const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 120));
+          idle(() => {
+            if (state.page === "home" && typeof window.Chart === "function") {
+              renderPeRefChart(state.activePeRange);
+              renderYearlyChart(state.activeYr);
+              renderGrowthChart();
+            }
+          });
+        } else if (state.fundsLoaded) {
+          renderHomeExtras();
         }
       } else if (p === "intro") {
         if (!state.pageInited.intro) {
           state.pageInited.intro = true;
+          ensureChartJs();
           renderHoldings("ndx");
         }
       } else if (p === "nasdaq" || p === "sp500") {
-        if (!state.pageInited[p]) {
-          state.pageInited[p] = true;
-          ensureFundsLoaded().then(() => renderFundSection(p));
+        const first = !state.pageInited[p];
+        state.pageInited[p] = true;
+        if (state.fundsLoaded) {
+          if (first) renderFundSection(p);
+        } else {
+          ensureFundsLoaded();
         }
       } else if (p === "etf") {
-        if (!state.pageInited.etf) {
-          state.pageInited.etf = true;
-          ensureFundsLoaded().then(() => renderEtfTable());
+        const first = !state.pageInited.etf;
+        state.pageInited.etf = true;
+        ensureChartJs();
+        if (state.fundsLoaded) {
+          if (first) renderEtfTable();
+        } else {
+          ensureFundsLoaded();
         }
       } else if (p === "timeline") {
-        if (!state.pageInited.timeline) {
-          state.pageInited.timeline = true;
-          ensureFundsLoaded().then(() => renderTimeline());
+        const first = !state.pageInited.timeline;
+        state.pageInited.timeline = true;
+        if (state.fundsLoaded) {
+          if (first) renderTimeline();
+        } else {
+          ensureFundsLoaded();
         }
       } else if (p === "center") {
-        ensureFundsLoaded().then(() => renderFavoritesPage());
+        if (state.fundsLoaded) renderFavoritesPage();
+        else ensureFundsLoaded();
       }
     }
 
-    function enterApp(user) {
+    function enterApp(user, initialSync = null) {
       state.user = user;
       document.getElementById("userNameText").textContent = user.username;
       applyAdminVisibility(user);
       const emailInp = document.getElementById("bindEmailInput");
       if (emailInp) emailInp.value = user.email || "";
+      if (initialSync) applyCloudSyncData(initialSync);
       document.getElementById("authScreen").classList.add("hidden");
       document.getElementById("appShell").classList.remove("hidden");
       restoreRouteFromHash();
       ensurePageLoaded(state.page || "home");
-      syncFromCloud().then(() => {
-        if (state.pageInited.nasdaq) renderFundSection("nasdaq");
-        if (state.pageInited.sp500) renderFundSection("sp500");
-        if (state.pageInited.etf) renderEtfTable();
-        if (state.page === "center") renderFavoritesPage();
-      });
+      if (!initialSync) {
+        syncFromCloud().then(() => {
+          if (state.fundsLoaded) {
+            if (state.pageInited.nasdaq) renderFundSection("nasdaq");
+            if (state.pageInited.sp500) renderFundSection("sp500");
+            if (state.pageInited.etf) renderEtfTable();
+            if (state.page === "center") renderFavoritesPage();
+          }
+        });
+      }
     }
 
     // ===== 格式化工具 =====
-    const fmtPct = (v) => (v === null || v === undefined ? "--" : `${Number(v).toFixed(2)}%`);
-    function fmtSigned(v, suf = "%", dec = 2) {
-      if (v === null || v === undefined) return "--";
+    const fmtPct = (v) => {
+      if (v === null || v === undefined || v === "") return "--";
       const n = Number(v);
+      return Number.isFinite(n) ? `${n.toFixed(2)}%` : "--";
+    };
+    function fmtSigned(v, suf = "%", dec = 2) {
+      if (v === null || v === undefined || v === "") return "--";
+      const n = Number(v);
+      if (!Number.isFinite(n)) return "--";
       return `<span class="${n > 0 ? "pos" : (n < 0 ? "neg" : "")}">${n > 0 ? "+" : ""}${n.toFixed(dec)}${suf}</span>`;
     }
     function miniRetHtml(v) {
-      if (v === null || v === undefined) return "--";
+      if (v === null || v === undefined || v === "") return "--";
       const n = Number(v);
+      if (!Number.isFinite(n)) return "--";
       const w = Math.min(100, Math.max(6, Math.abs(n) * 2.5));
       return `<div class="ret-cell"><div class="mini-bar-track"><div class="mini-bar-fill ${n >= 0 ? "up" : "down"}" style="width:${w}%"></div></div>${fmtSigned(n)}</div>`;
     }
     function limitBadge(text, num, source) {
-      if (source === "notice_diff") return `<span class="tag tag-warn">${text}</span>`;
-      if (num === 0) return `<span class="tag tag-stop">${text}</span>`;
-      if (num >= 10000) return `<span class="tag tag-ok">${text}</span>`;
-      return `<span class="tag tag-warn">${text}</span>`;
+      const t = text || "--";
+      if (source === "notice_diff") return `<span class="tag tag-warn">${t}</span>`;
+      if (num === 0) return `<span class="tag tag-stop">${t}</span>`;
+      if (num >= 10000) return `<span class="tag tag-ok">${t}</span>`;
+      return `<span class="tag tag-warn">${t}</span>`;
     }
     function premRiskBadge(p) {
-      if (p === null || p === undefined) return "--";
+      if (p === null || p === undefined || p === "") return "--";
+      const n = Number(p);
+      if (!Number.isFinite(n)) return "--";
       let cls = "risk-low", lbl = "正常";
-      if (p >= 3) { cls = "risk-high"; lbl = "极高"; }
-      else if (p >= 1) { cls = "risk-mid"; lbl = "注意"; }
-      else if (p < 0) { cls = "risk-low"; lbl = "折价"; }
-      return `${fmtSigned(p)}<span class="risk-badge ${cls}">${lbl}</span>`;
+      if (n >= 3) { cls = "risk-high"; lbl = "极高"; }
+      else if (n >= 1) { cls = "risk-mid"; lbl = "注意"; }
+      else if (n < 0) { cls = "risk-low"; lbl = "折价"; }
+      return `${fmtSigned(n)}<span class="risk-badge ${cls}">${lbl}</span>`;
     }
 
     // ===== 历史 PE 高位表 & 历史图表 =====
     function renderPeHighTable(key) {
-      const curPe = state.market ? (key === "spx" ? state.market.summary.pe.spx : state.market.summary.pe.ndx) : (key === "spx" ? 23.6 : 27.0);
-      const rows = [...PE_HIGH_CASES[key], ["当前 (2026)", `${curPe}x`, "AI热潮+高利率环境", "?", "?", "?"]];
+      const mPe = state.market && state.market.summary && state.market.summary.pe;
+      const curPe = mPe ? (key === "spx" ? mPe.spx : mPe.ndx) : (key === "spx" ? 23.6 : 27.0);
+      const peDisplay = curPe != null ? `${curPe}x` : "--";
+      const rows = [...PE_HIGH_CASES[key], ["当前 (2026)", peDisplay, "AI热潮+高利率环境", "?", "?", "?"]];
       document.getElementById("peHighBody").innerHTML = rows.map((r, i) => `
         <tr style="${i === rows.length - 1 ? "font-weight:600;background:var(--accent-soft);" : ""}">
           <td>${r[0]}</td><td class="num">${r[1]}</td><td>${r[2]}</td>
@@ -3204,6 +3379,7 @@
 
     function renderPeRefChart(years) {
       state.activePeRange = years;
+      if (typeof window.Chart !== "function") { ensureChartJs(); return; }
       const slice = years >= 50 ? PE_YEARS.length : years + 1;
       const labels = PE_YEARS.slice(-slice);
       const spx = PE_SPX.slice(-slice), ndx = PE_NDX.slice(-slice);
@@ -3231,6 +3407,7 @@
 
     function renderYearlyChart(mode) {
       state.activeYr = mode;
+      if (typeof window.Chart !== "function") { ensureChartJs(); return; }
       const t = chartTheme();
       const ds = [];
       if (mode === "both" || mode === "ndx") {
@@ -3255,6 +3432,7 @@
     }
 
     function renderGrowthChart() {
+      if (typeof window.Chart !== "function") { ensureChartJs(); return; }
       const ndxCum = [100], spxCum = [100];
       for (let i = 0; i < HIST_NDX.length; i++) {
         ndxCum.push(Number((ndxCum[i] * (1 + HIST_NDX[i] / 100)).toFixed(1)));
@@ -3288,10 +3466,11 @@
       const rk = state.activeCmpRange || "90d";
       const views = state.market && state.market.compare_views;
       const c = (views && views[rk]) || (state.market && state.market.compare_15d);
-      if (!c || !c.dates.length) return;
+      if (!c || !Array.isArray(c.dates) || !c.dates.length) return;
       const titleMap = { "15d": "近 15 日走势对比", "30d": "近 30 日走势对比", "90d": "近 90 日走势对比", "365d": "近 365 日走势对比", "all": "全部历史走势对比" };
       const tEl = document.getElementById("cmpRangeTitle");
       if (tEl) tEl.textContent = titleMap[rk] || "走势对比";
+      if (typeof window.Chart !== "function") { ensureChartJs(); return; }
       const t = chartTheme();
       destroyChart("c15d");
       state.charts.c15d = new Chart(document.getElementById("chart15d").getContext("2d"), {
@@ -3299,8 +3478,8 @@
         data: {
           labels: c.dates,
           datasets: [
-            { label: "纳指 100 (%)", data: c.ndx, borderColor: "#2563eb", borderWidth: 2.2, tension: 0.2, pointRadius: 2 },
-            { label: "标普 500 (%)", data: c.spx, borderColor: "#16a34a", borderWidth: 2.2, tension: 0.2, pointRadius: 2 }
+            { label: "纳指 100 (%)", data: c.ndx || [], borderColor: "#2563eb", borderWidth: 2.2, tension: 0.2, pointRadius: 2 },
+            { label: "标普 500 (%)", data: c.spx || [], borderColor: "#16a34a", borderWidth: 2.2, tension: 0.2, pointRadius: 2 }
           ]
         },
         options: {
@@ -3316,8 +3495,9 @@
 
     function renderMonthlyChart() {
       const m = state.market && state.market.monthly_returns;
-      if (!m || !m.labels.length) return;
+      if (!m || !Array.isArray(m.labels) || !m.labels.length) return;
       document.getElementById("mtdStats").innerHTML = `最近 12 个自然月 · 本月 MTD：纳指 ${fmtSigned(m.mtd_ndx)} · 标普 ${fmtSigned(m.mtd_spx)}`;
+      if (typeof window.Chart !== "function") { ensureChartJs(); return; }
       const t = chartTheme();
       destroyChart("monthly");
       state.charts.monthly = new Chart(document.getElementById("monthlyChart").getContext("2d"), {
@@ -3325,8 +3505,8 @@
         data: {
           labels: m.labels,
           datasets: [
-            { label: "纳指 100 (%)", data: m.ndx, backgroundColor: "#2563ebcc", borderRadius: 4 },
-            { label: "标普 500 (%)", data: m.spx, backgroundColor: "#16a34acc", borderRadius: 4 }
+            { label: "纳指 100 (%)", data: m.ndx || [], backgroundColor: "#2563ebcc", borderRadius: 4 },
+            { label: "标普 500 (%)", data: m.spx || [], backgroundColor: "#16a34acc", borderRadius: 4 }
           ]
         },
         options: {
@@ -3343,12 +3523,13 @@
     function renderFxChart(key) {
       state.activeFx = key;
       const fx = state.market && state.market.fx_impact;
-      if (!fx || !fx[key]) return;
+      if (!fx || !fx[key] || !Array.isArray(fx.dates) || !fx.dates.length) return;
       const d = fx[key];
       document.getElementById("fxUsdGain").innerHTML = fmtSigned(d.usd_gain, "%", 1);
       document.getElementById("fxCnyGain").innerHTML = fmtSigned(d.cny_gain, "%", 1);
       document.getElementById("fxContrib").innerHTML = fmtSigned(d.fx_contrib, "%", 1);
-      document.getElementById("fxRate").textContent = fx.current_fx.toFixed(4);
+      document.getElementById("fxRate").textContent = fx.current_fx != null ? Number(fx.current_fx).toFixed(4) : "--";
+      if (typeof window.Chart !== "function") { ensureChartJs(); return; }
 
       const t = chartTheme();
       destroyChart("fx");
@@ -3357,9 +3538,9 @@
         data: {
           labels: fx.dates,
           datasets: [
-            { label: "人民币口径", data: d.cny, borderColor: "#16a34a", borderWidth: 2, pointRadius: 0, yAxisID: "y" },
-            { label: "美元口径", data: d.usd, borderColor: "#2563eb", borderWidth: 2, pointRadius: 0, yAxisID: "y" },
-            { label: "USD/CNY", data: fx.fx, borderColor: "#94a3b8", borderWidth: 1.2, borderDash: [3, 3], pointRadius: 0, yAxisID: "y1" }
+            { label: "人民币口径", data: d.cny || [], borderColor: "#16a34a", borderWidth: 2, pointRadius: 0, yAxisID: "y" },
+            { label: "美元口径", data: d.usd || [], borderColor: "#2563eb", borderWidth: 2, pointRadius: 0, yAxisID: "y" },
+            { label: "USD/CNY", data: fx.fx || [], borderColor: "#94a3b8", borderWidth: 1.2, borderDash: [3, 3], pointRadius: 0, yAxisID: "y1" }
           ]
         },
         options: {
@@ -3381,15 +3562,16 @@
       const rk = state.activeDdRange || "252d";
       const views = state.market && state.market.drawdown_views && state.market.drawdown_views[k];
       const d = (views && views[rk]) || (state.market && state.market.drawdown && state.market.drawdown[k]);
-      if (!d || !d.dates || !d.dates.length) return;
+      if (!d || !Array.isArray(d.dates) || !d.dates.length) return;
       const lblMap = { "252d": "近 252 个交易日", "3y": "近 3 年", "5y": "近 5 年", "10y": "近 10 年", "all": "成立以来" };
       const tEl = document.getElementById("ddTitle");
       if (tEl) tEl.textContent = `动态回撤图谱（${lblMap[rk] || "近 252 个交易日"}）`;
       document.getElementById("ddStats").innerHTML = `
-        <span>当前回撤：<strong>${d.current_dd.toFixed(2)}%</strong></span>
-        <span>区间最大回撤：<strong>${d.max_dd.toFixed(2)}%</strong>（${d.max_dd_date}）</span>
-        <span>阶段峰值：<strong>${d.peak_price.toLocaleString()}</strong></span>
+        <span>当前回撤：<strong>${d.current_dd != null ? Number(d.current_dd).toFixed(2) + "%" : "--"}</strong></span>
+        <span>区间最大回撤：<strong>${d.max_dd != null ? Number(d.max_dd).toFixed(2) + "%" : "--"}</strong>（${d.max_dd_date || "--"}）</span>
+        <span>阶段峰值：<strong>${d.peak_price != null ? Number(d.peak_price).toLocaleString() : "--"}</strong></span>
       `;
+      if (typeof window.Chart !== "function") { ensureChartJs(); return; }
       const t = chartTheme();
       destroyChart("dd");
       state.charts.dd = new Chart(document.getElementById("drawdownChart").getContext("2d"), {
@@ -3397,7 +3579,7 @@
         data: {
           labels: d.dates,
           datasets: [
-            { label: "动态回撤 (%)", data: d.drawdowns, borderColor: t.accent, backgroundColor: t.accent + "20", borderWidth: 2, fill: "origin", pointRadius: 0, tension: 0.18 },
+            { label: "动态回撤 (%)", data: d.drawdowns || [], borderColor: t.accent, backgroundColor: t.accent + "20", borderWidth: 2, fill: "origin", pointRadius: 0, tension: 0.18 },
             { label: "-5%", data: d.dates.map(() => -5), borderColor: "#b4530980", borderWidth: 1, borderDash: [4, 4], pointRadius: 0, fill: false },
             { label: "-10%", data: d.dates.map(() => -10), borderColor: "#15803d80", borderWidth: 1, borderDash: [4, 4], pointRadius: 0, fill: false },
             { label: "-20%", data: d.dates.map(() => -20), borderColor: "#dc262699", borderWidth: 1.2, borderDash: [4, 4], pointRadius: 0, fill: false }
@@ -3414,28 +3596,57 @@
       });
     }
 
+    function ensureFullEtfHistoryLoaded() {
+      if (state.etfFullHistory) return Promise.resolve(state.etfFullHistory);
+      if (!state.etfFullHistoryPromise) {
+        state.etfFullHistoryPromise = fetchJsonWithRetry("./data/etf_history.json", { cache: "no-cache" }, { retries: 1, timeoutMs: 12000 })
+          .then((data) => {
+            state.etfFullHistory = (data && typeof data === "object") ? data : {};
+            return state.etfFullHistory;
+          })
+          .catch(() => {
+            state.etfFullHistoryPromise = null;
+            return null;
+          });
+      }
+      return state.etfFullHistoryPromise;
+    }
+
     function renderEtfPremChart(code, canvasId, statsId, chartKey, rangeKey) {
       const etf = state.raw.etfs.find(x => x.code === code) || state.raw.etfs[0];
-      if (!etf || !etf.premium_history || !etf.premium_history.dates.length) return;
+      if (!etf || !etf.premium_history || !Array.isArray(etf.premium_history.dates) || !etf.premium_history.dates.length) return;
       const rk = rangeKey || (chartKey === "homeEtf" ? state.activeHomeEtfRange : state.activeEtfPremRange) || "90";
+      const needFull = (rk === "all" || Number(rk) > etf.premium_history.dates.length) && etf.premium_history.has_full_history;
+      if (needFull && !(state.etfFullHistory && state.etfFullHistory[etf.code])) {
+        ensureFullEtfHistoryLoaded().then((histMap) => {
+          if (histMap && histMap[etf.code] && Array.isArray(histMap[etf.code].dates) && histMap[etf.code].dates.length) {
+            etf.premium_history.dates = histMap[etf.code].dates;
+            etf.premium_history.values = histMap[etf.code].values || [];
+            etf.premium_history.has_full_history = false;
+            renderEtfPremChart(etf.code, canvasId, statsId, chartKey, rk);
+          }
+        });
+      }
       const allDates = etf.premium_history.dates;
-      const allVals = etf.premium_history.values;
+      const allVals = Array.isArray(etf.premium_history.values) ? etf.premium_history.values : [];
       const cnt = rk === "all" ? allDates.length : Number(rk);
       const dates = rk === "all" ? allDates : allDates.slice(-cnt);
       const vals = rk === "all" ? allVals : allVals.slice(-cnt);
-      const minV = vals.length ? Math.min(...vals) : null;
-      const maxV = vals.length ? Math.max(...vals) : null;
+      const validVals = vals.filter(v => typeof v === "number" && Number.isFinite(v));
+      const minV = validVals.length ? Math.min(...validVals) : null;
+      const maxV = validVals.length ? Math.max(...validVals) : null;
       const curP = etf.premium;
-      const pct = (vals.length && curP != null) ? Math.round(vals.filter(v => v <= curP).length / vals.length * 100) : null;
+      const pct = (validVals.length && curP != null) ? Math.round(validVals.filter(v => v <= curP).length / validVals.length * 100) : null;
       const lbl = rk === "all" ? "全部历史" : `近 ${rk} 天`;
       const titleId = chartKey === "homeEtf" ? "homeEtfTitle" : "etfPremTitle";
       const tEl = document.getElementById(titleId);
       if (tEl) tEl.textContent = chartKey === "homeEtf" ? `场内 ETF 溢价走势（${lbl}）` : `溢价率历史走势（${lbl}）`;
       document.getElementById(statsId).innerHTML = `
-        <span>当前溢价：<strong>${curP != null ? curP.toFixed(2) + "%" : "--"}</strong></span>
+        <span>当前溢价：<strong>${curP != null ? Number(curP).toFixed(2) + "%" : "--"}</strong></span>
         <span>${lbl}区间：<strong>${minV != null ? minV.toFixed(2) + "% ~ " + maxV.toFixed(2) + "%" : "--"}</strong></span>
         <span>区间分位：<strong>${pct != null ? pct + "%" : "--"}</strong></span>
       `;
+      if (typeof window.Chart !== "function") { ensureChartJs(); return; }
       const t = chartTheme();
       destroyChart(chartKey);
       state.charts[chartKey] = new Chart(document.getElementById(canvasId).getContext("2d"), {
@@ -3466,6 +3677,7 @@
           <div class="h-pct">${h.pct.toFixed(1)}%</div>
         </div>
       `).join("");
+      if (typeof window.Chart !== "function") { ensureChartJs(); return; }
       destroyChart("hold");
       state.charts.hold = new Chart(document.getElementById("holdingsChart").getContext("2d"), {
         type: "doughnut",
@@ -3590,8 +3802,9 @@
     const tlState = { gran: "month", idx: "all", type: "all", search: "" };
 
     function getIsoWeekKey(dateStr) {
-      const d = new Date(dateStr + "T00:00:00");
-      if (isNaN(d.getTime())) return { key: "未知", label: "未知日期" };
+      const cleanDate = String(dateStr || "").slice(0, 10);
+      const d = new Date(cleanDate + "T00:00:00");
+      if (!cleanDate || isNaN(d.getTime())) return { key: "未知", label: "未知日期" };
       const tmp = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
       const dayNum = tmp.getUTCDay() || 7;
       tmp.setUTCDate(tmp.getUTCDate() + 4 - dayNum);
@@ -3681,13 +3894,14 @@
 
       const groups = new Map();
       filtered.forEach(ev => {
-        let gKey = ev.date.slice(0, 7);
-        let gLabel = `${ev.date.slice(0, 4)}年${ev.date.slice(5, 7)}月`;
+        const ds = String(ev.date || "").slice(0, 10);
+        let gKey = ds.length >= 7 ? ds.slice(0, 7) : (ds || "未知");
+        let gLabel = ds.length >= 7 ? `${ds.slice(0, 4)}年${ds.slice(5, 7)}月` : "未知日期";
         if (tlState.gran === "year") {
-          gKey = ev.date.slice(0, 4);
-          gLabel = `${gKey}年`;
+          gKey = ds.length >= 4 ? ds.slice(0, 4) : "未知";
+          gLabel = ds.length >= 4 ? `${gKey}年` : "未知日期";
         } else if (tlState.gran === "week") {
-          const wk = getIsoWeekKey(ev.date);
+          const wk = getIsoWeekKey(ds);
           gKey = wk.key;
           gLabel = wk.label;
         }
@@ -3826,8 +4040,9 @@
 
       const curMax = getMaxQuotaNum(item);
       const capDisplay = curMax >= 999999999 ? 100000 : curMax;
-      const noticeYm = item.notice_date ? item.notice_date.slice(0, 7) : dates[dates.length - 3];
-      const changeIdx = Math.max(2, dates.findIndex(m => m >= noticeYm));
+      const noticeYm = item.notice_date ? String(item.notice_date).slice(0, 7) : dates[dates.length - 3];
+      const foundIdx = dates.findIndex(m => m >= noticeYm);
+      const changeIdx = foundIdx === -1 ? dates.length - 1 : Math.max(2, foundIdx);
       const prevCap = capDisplay === 0 ? 1000 : (capDisplay <= 100 ? capDisplay * 5 : capDisplay);
       const quotas = dates.map((_, idx) => (idx < changeIdx ? prevCap : capDisplay));
       const statuses = quotas.map(q => (q > 0 ? "open" : "stop"));
@@ -3890,6 +4105,7 @@
       }
 
       if (fcState.mainChart) fcState.mainChart.destroy();
+      if (typeof window.Chart !== "function") { ensureChartJs(); return; }
       const ctx = document.getElementById("fcMainCanvas").getContext("2d");
       fcState.mainChart = new Chart(ctx, {
         type: "line",
@@ -3935,7 +4151,7 @@
       if (fcState.scale) {
         requestAnimationFrame(() => {
           const canvasEl = document.getElementById("fcScaleCanvas");
-          if (!canvasEl) return;
+          if (!canvasEl || typeof window.Chart !== "function") return;
           const sctx = canvasEl.getContext("2d");
           fcState.scaleChart = new Chart(sctx, {
           type: "line",
@@ -3981,11 +4197,13 @@
 
       const maxQ = getMaxQuotaNum(item);
       const statusText = maxQ > 0 ? (maxQ >= 999999999 ? "开放申购" : "限额申购") : "暂停申购";
+      const retNum = item.return_1y != null && !isNaN(Number(item.return_1y)) ? Number(item.return_1y) : null;
+      const scaleNum = item.scale != null && !isNaN(Number(item.scale)) ? Number(item.scale) : null;
       document.getElementById("fcKpiGrid").innerHTML = `
         <div class="fc-kpi"><div class="fc-kpi-lbl">最高申购额度(直/代销)</div><div class="fc-kpi-val">${fmtQuotaDisplay(maxQ)}</div></div>
         <div class="fc-kpi"><div class="fc-kpi-lbl">当前申购状态</div><div class="fc-kpi-val">${statusText}</div></div>
-        <div class="fc-kpi"><div class="fc-kpi-lbl">近 1 年收益</div><div class="fc-kpi-val">${item.return_1y != null ? (item.return_1y >= 0 ? "+" : "") + item.return_1y.toFixed(2) + "%" : "--"}</div></div>
-        <div class="fc-kpi"><div class="fc-kpi-lbl">最新基金规模</div><div class="fc-kpi-val">${item.scale != null ? item.scale.toFixed(2) + " 亿" : "--"}</div></div>
+        <div class="fc-kpi"><div class="fc-kpi-lbl">近 1 年收益</div><div class="fc-kpi-val">${retNum != null ? (retNum >= 0 ? "+" : "") + retNum.toFixed(2) + "%" : "--"}</div></div>
+        <div class="fc-kpi"><div class="fc-kpi-lbl">最新基金规模</div><div class="fc-kpi-val">${scaleNum != null ? scaleNum.toFixed(2) + " 亿" : "--"}</div></div>
       `;
 
       document.querySelectorAll("[data-fc-metric]").forEach(btn => {
@@ -4208,36 +4426,44 @@
     function renderFundSection(sec) {
       const cfg = state.sec[sec];
       syncDetailBtn(sec);
-      const source = cfg.mergeAC ? buildMergedList(state.raw[sec]) : state.raw[sec].map(x => ({ ...x, c_code: x.share_class === "C" ? x.code : "--" }));
+      const rawList = Array.isArray(state.raw[sec]) ? state.raw[sec] : [];
+      const source = cfg.mergeAC ? buildMergedList(rawList) : rawList.map(x => ({ ...x, c_code: x.share_class === "C" ? x.code : "--" }));
+      const isRowFav = (item) => state.favs.has(item.code) || (item.c_code && item.c_code !== "--" && state.favs.has(item.c_code));
       const filtered = source.filter(item => {
         if (cfg.quick === "open" && item.agency_limit_num === 0 && item.direct_limit_num === 0) return false;
         if (cfg.quick === "limit" && !(item.agency_limit_num > 0 && item.agency_limit_num < 999999999 || item.agency_limit_num === -1)) return false;
         if (cfg.quick === "stop" && item.agency_limit_num !== 0) return false;
-        if (cfg.quick === "lowfee" && item.mgmt_custody_fee > 0.8) return false;
+        if (cfg.quick === "lowfee" && (item.mgmt_custody_fee == null || Number(item.mgmt_custody_fee) > 0.8)) return false;
         if (cfg.quick === "buy1k") {
           const okA = item.agency_limit_num >= 1000 || item.agency_limit_num === -1;
           const okD = item.direct_limit_num >= 1000 || item.direct_limit_num === -1;
           if (!okA && !okD) return false;
         }
-        if (cfg.quick === "fav" && !state.favs.has(item.code)) return false;
-        if (cfg.search && !item.name.toLowerCase().includes(cfg.search) && !item.code.includes(cfg.search) && !String(item.c_code).includes(cfg.search)) return false;
+        if (cfg.quick === "fav" && !isRowFav(item)) return false;
+        if (cfg.search && !String(item.name || "").toLowerCase().includes(cfg.search) && !String(item.code || "").includes(cfg.search) && !String(item.c_code || "").includes(cfg.search)) return false;
         return true;
       });
+      const isStrSort = cfg.sortKey === "name" || cfg.sortKey === "code";
       filtered.sort((a, b) => {
-        const fa = state.favs.has(a.code) ? 1 : 0, fb = state.favs.has(b.code) ? 1 : 0;
+        const fa = isRowFav(a) ? 1 : 0, fb = isRowFav(b) ? 1 : 0;
         if (fa !== fb) return fb - fa;
+        if (isStrSort) {
+          const va = String(a[cfg.sortKey] ?? ""), vb = String(b[cfg.sortKey] ?? "");
+          return cfg.sortDir === "asc" ? va.localeCompare(vb) : vb.localeCompare(va);
+        }
         const norm = (x) => {
           const v = x[cfg.sortKey];
           if ((cfg.sortKey === "agency_limit_num" || cfg.sortKey === "direct_limit_num") && v === -1) return 0.5;
-          return v ?? (cfg.sortDir === "asc" ? 999999 : -999999);
+          if (v === null || v === undefined || Number.isNaN(Number(v))) return cfg.sortDir === "asc" ? Number.MAX_SAFE_INTEGER : -Number.MAX_SAFE_INTEGER;
+          return Number(v);
         };
         const va = norm(a), vb = norm(b);
-        return typeof va === "string" ? (cfg.sortDir === "asc" ? va.localeCompare(vb) : vb.localeCompare(va)) : (cfg.sortDir === "asc" ? va - vb : vb - va);
+        return cfg.sortDir === "asc" ? va - vb : vb - va;
       });
 
       document.getElementById(`${sec}Badge`).textContent = `${filtered.length} 只`;
       const buy1kCnt = source.filter(x => (x.agency_limit_num >= 1000 || x.agency_limit_num === -1 || x.direct_limit_num >= 1000 || x.direct_limit_num === -1)).length;
-      const cheapBuyCnt = source.filter(x => (x.agency_limit_num >= 1000 || x.agency_limit_num === -1) && x.mgmt_custody_fee <= 0.8).length;
+      const cheapBuyCnt = source.filter(x => (x.agency_limit_num >= 1000 || x.agency_limit_num === -1) && x.mgmt_custody_fee != null && Number(x.mgmt_custody_fee) <= 0.8).length;
       const bannerEl = document.getElementById(`${sec}BuyBanner`);
       if (bannerEl) {
         const sigText = state.market && state.market.sentiment ? state.market.sentiment.overall_label : "情绪中性";
@@ -4245,14 +4471,17 @@
       }
       const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
       if (cfg.page > totalPages) cfg.page = totalPages;
+      if (cfg.page < 1) cfg.page = 1;
       const items = filtered.slice((cfg.page - 1) * PAGE_SIZE, cfg.page * PAGE_SIZE);
       const tbody = document.getElementById(`${sec}Body`);
       tbody.innerHTML = items.length ? items.map(item => {
-        const isFav = state.favs.has(item.code), isCmp = state.compare.some(x => x.code === item.code);
+        const isFav = isRowFav(item), isCmp = state.compare.some(x => x.code === item.code);
         const directLabel = item.direct_source === "manual" ? "已校准" : (item.direct_source === "notice_diff" ? "渠道有差异" : "同代销");
         const directNoteBtn = noteBtnHtml("直销备注", item.direct_note);
-        const agencyLabel = item.agency_limit_num === null ? "无代销" : item.status;
+        const agencyLabel = item.agency_limit_num === null ? "无代销" : (item.status || "--");
         const agencyNoteBtn = noteBtnHtml("代销备注", item.agency_note);
+        const noticeUrl = item.notice_url || `https://fundf10.eastmoney.com/jjgg_${item.code}_5.html`;
+        const scaleVal = item.scale != null && !Number.isNaN(Number(item.scale)) ? Number(item.scale).toFixed(2) : "--";
         const cCopyBtn = item.c_code && item.c_code !== "--"
           ? `<button class="copy-code-btn" data-copy="${item.c_code}" type="button" title="点击复制C类代码">C: ${item.c_code}</button>`
           : "";
@@ -4262,10 +4491,10 @@
             <button class="cmp-btn ${isCmp ? "active" : ""}" data-cmp-sec="${sec}" data-cmp-code="${item.code}" type="button">${isCmp ? "已选" : "+对比"}</button>
             <button class="trend-btn" data-trend-sec="${sec}" data-trend-code="${item.code}" type="button" title="查看市值、额度与规模走势"><svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>走势</button>
           </div></td>
-          <td class="col-code-a num"><a class="code-badge" href="${item.notice_url}" target="_blank" rel="noopener">${item.code}</a></td>
+          <td class="col-code-a num"><a class="code-badge" href="${noticeUrl}" target="_blank" rel="noopener">${item.code}</a></td>
           <td class="col-code-c num">${item.c_code !== "--" ? `<span class="code-c">${item.c_code}</span>` : `<span style="color:var(--text-3)">--</span>`}</td>
           <td class="col-name">
-            <a class="fund-link" href="${item.notice_url}" target="_blank" rel="noopener">${item.name}</a>
+            <a class="fund-link" href="${noticeUrl}" target="_blank" rel="noopener">${item.name || "--"}</a>
             <div class="name-sub-mobile">
               <button class="mobile-compact-fav ${isFav ? "starred" : ""}" data-fav="${item.code}" type="button" title="${isFav ? "取消收藏" : "收藏"}"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></button>
               <button class="copy-code-btn" data-copy="${item.code}" type="button" title="点击复制基金代码">${item.code}</button>
@@ -4279,7 +4508,7 @@
               <div class="mobile-quota-line"><span class="mobile-quota-lbl">直销</span>${limitBadge(item.direct_limit_text, item.direct_limit_num, item.direct_source)}${directNoteBtn}</div>
             </div>
           </td>
-          <td class="col-scale num">${item.scale != null ? item.scale.toFixed(2) : "--"}</td>
+          <td class="col-scale num">${scaleVal}</td>
           <td class="col-ret1y num">${miniRetHtml(item.return_1y)}</td>
           <td class="col-daily num">${fmtSigned(item.daily_chg)}</td>
           <td class="col-opfee num"><strong>${fmtPct(item.mgmt_custody_fee)}</strong><span class="sub-line">管${fmtPct(item.mgmt_fee)}+托${fmtPct(item.custody_fee)}</span></td>
@@ -4288,11 +4517,11 @@
           <td class="col-direct num">${limitBadge(item.direct_limit_text, item.direct_limit_num, item.direct_source)}<span class="sub-line">${directLabel}${directNoteBtn}</span></td>
           <td class="col-notice num" style="white-space:nowrap;">${
             item.notice_date
-              ? `<a class="notice-link" href="${item.notice_url || `https://fundf10.eastmoney.com/jjgg_${item.code}_5.html`}" target="_blank" rel="noopener" data-n-code="${item.code}" data-n-sec="${sec}">${item.notice_date}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg></a>${item.notice_schedule ? `<span class="sub-line" style="color:var(--warn);">${item.notice_schedule}</span>` : ""}`
+              ? `<a class="notice-link" href="${noticeUrl}" target="_blank" rel="noopener" data-n-code="${item.code}" data-n-sec="${sec}">${item.notice_date}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg></a>${item.notice_schedule ? `<span class="sub-line" style="color:var(--warn);">${item.notice_schedule}</span>` : ""}`
               : `<span style="color:var(--text-3);">--</span>`
           }</td>
         </tr>`;
-      }).join("") : `<tr><td colspan="12" style="text-align:center;color:var(--text-3);padding:36px;">暂无符合条件的基金</td></tr>`;
+      }).join("") : `<tr><td colspan="13" style="text-align:center;color:var(--text-3);padding:36px;">暂无符合条件的基金</td></tr>`;
 
       tbody.querySelectorAll("[data-copy]").forEach(b => b.addEventListener("click", () => copyText(b.dataset.copy, b)));
 
@@ -4332,31 +4561,41 @@
     function renderEtfTable() {
       const cfg = state.etf;
       syncEtfDetailBtn();
-      const filtered = state.raw.etfs.filter(e => {
-        if (cfg.idx !== "ALL" && !e.index.includes(cfg.idx)) return false;
-        if (cfg.lowPremOnly && (e.premium === null || e.premium === undefined || e.premium >= 1)) return false;
-        if (cfg.search && !e.name.toLowerCase().includes(cfg.search) && !e.code.includes(cfg.search)) return false;
+      const rawEtfs = Array.isArray(state.raw.etfs) ? state.raw.etfs : [];
+      const filtered = rawEtfs.filter(e => {
+        if (cfg.idx !== "ALL" && !String(e.index || "").includes(cfg.idx)) return false;
+        if (cfg.lowPremOnly && (e.premium === null || e.premium === undefined || Number(e.premium) >= 1)) return false;
+        if (cfg.search && !String(e.name || "").toLowerCase().includes(cfg.search) && !String(e.code || "").includes(cfg.search)) return false;
         return true;
       });
+      const isStrSort = cfg.sortKey === "code" || cfg.sortKey === "name";
       filtered.sort((a, b) => {
         const fa = state.favs.has(a.code) ? 1 : 0, fb = state.favs.has(b.code) ? 1 : 0;
         if (fa !== fb) return fb - fa;
-        const va = a[cfg.sortKey] ?? (cfg.sortDir === "asc" ? 999999 : -999999);
-        const vb = b[cfg.sortKey] ?? (cfg.sortDir === "asc" ? 999999 : -999999);
-        return typeof va === "string" ? (cfg.sortDir === "asc" ? va.localeCompare(vb) : vb.localeCompare(va)) : (cfg.sortDir === "asc" ? va - vb : vb - va);
+        if (isStrSort) {
+          const va = String(a[cfg.sortKey] ?? ""), vb = String(b[cfg.sortKey] ?? "");
+          return cfg.sortDir === "asc" ? va.localeCompare(vb) : vb.localeCompare(va);
+        }
+        const rawA = a[cfg.sortKey], rawB = b[cfg.sortKey];
+        const va = (rawA === null || rawA === undefined || Number.isNaN(Number(rawA))) ? (cfg.sortDir === "asc" ? Number.MAX_SAFE_INTEGER : -Number.MAX_SAFE_INTEGER) : Number(rawA);
+        const vb = (rawB === null || rawB === undefined || Number.isNaN(Number(rawB))) ? (cfg.sortDir === "asc" ? Number.MAX_SAFE_INTEGER : -Number.MAX_SAFE_INTEGER) : Number(rawB);
+        return cfg.sortDir === "asc" ? va - vb : vb - va;
       });
       document.getElementById("etfBadge").textContent = `${filtered.length} 只`;
       const tbody = document.getElementById("etfBody");
       tbody.innerHTML = filtered.length ? filtered.map(e => {
         const isFav = state.favs.has(e.code), isCmp = state.compare.some(x => x.code === e.code);
+        const detailUrl = e.detail_url || `https://fund.eastmoney.com/${e.code}.html`;
+        const scaleVal = e.scale != null && !Number.isNaN(Number(e.scale)) ? Number(e.scale).toFixed(2) : "--";
+        const turnVal = e.turnover != null && !Number.isNaN(Number(e.turnover)) ? Number(e.turnover).toFixed(2) : "--";
         return `<tr>
           <td class="etf-col-opt"><div class="row-actions">
             <button class="star-btn ${isFav ? "starred" : ""}" data-fav="${e.code}" type="button"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></button>
             <button class="cmp-btn ${isCmp ? "active" : ""}" data-etf-cmp="${e.code}" type="button">${isCmp ? "已选" : "+对比"}</button>
           </div></td>
-          <td class="etf-col-code num"><a class="code-badge" href="${e.detail_url}" target="_blank" rel="noopener">${e.code}</a></td>
+          <td class="etf-col-code num"><a class="code-badge" href="${detailUrl}" target="_blank" rel="noopener">${e.code}</a></td>
           <td class="etf-col-name">
-            <a class="fund-link" href="${e.detail_url}" target="_blank" rel="noopener">${e.name}</a>
+            <a class="fund-link" href="${detailUrl}" target="_blank" rel="noopener">${e.name || "--"}</a>
             <div class="name-sub-mobile">
               <button class="mobile-compact-fav ${isFav ? "starred" : ""}" data-fav="${e.code}" type="button" title="${isFav ? "取消收藏" : "收藏"}"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></button>
               <button class="copy-code-btn" data-copy="${e.code}" type="button" title="点击复制代码">${e.code}</button>
@@ -4368,16 +4607,16 @@
               <div class="mobile-quota-line"><span class="mobile-quota-lbl">涨跌</span>${fmtSigned(e.chg_pct)}</div>
             </div>
           </td>
-          <td class="etf-col-index" style="color:var(--text-2);">${e.index}</td>
-          <td class="etf-col-scale num">${e.scale != null ? e.scale.toFixed(2) : "--"}</td>
+          <td class="etf-col-index" style="color:var(--text-2);">${e.index || "--"}</td>
+          <td class="etf-col-scale num">${scaleVal}</td>
           <td class="etf-col-ret1y num">${miniRetHtml(e.return_1y)}</td>
           <td class="etf-col-chg num">${fmtSigned(e.chg_pct)}</td>
           <td class="etf-col-fee num">${fmtPct(e.mgmt_custody_fee)}</td>
           <td class="etf-col-prem num">${premRiskBadge(e.premium)}</td>
-          <td class="etf-col-turn num">${e.turnover != null ? e.turnover.toFixed(2) : "--"}</td>
+          <td class="etf-col-turn num">${turnVal}</td>
           <td class="etf-col-nav num" style="white-space:nowrap;"><strong>${e.price ?? "--"}</strong><span class="sub-line">净值 ${e.nav ?? "--"} (${e.nav_date || "--"})</span></td>
         </tr>`;
-      }).join("") : `<tr><td colspan="11" style="text-align:center;color:var(--text-3);padding:36px;">运行一次 Update QDII Fund Data 后即显示场内 ETF</td></tr>`;
+      }).join("") : `<tr><td colspan="12" style="text-align:center;color:var(--text-3);padding:36px;">运行一次 Update QDII Fund Data 后即显示场内 ETF</td></tr>`;
       tbody.querySelectorAll("[data-copy]").forEach(b => b.addEventListener("click", () => copyText(b.dataset.copy, b)));
       tbody.querySelectorAll("[data-fav]").forEach(b => b.addEventListener("click", () => toggleFav(b.dataset.fav)));
       tbody.querySelectorAll("[data-etf-cmp]").forEach(b => b.addEventListener("click", () => {
@@ -4390,15 +4629,15 @@
       // 主动型 TOP 5
       const top5 = state.raw.active_top5 || [];
       document.getElementById("activeTop5List").innerHTML = top5.length ? top5.map(f => `
-        <a class="top5-item" href="${f.url}" target="_blank" rel="noopener">
+        <a class="top5-item" href="${f.url || "#"}" target="_blank" rel="noopener">
           <div style="display:flex;align-items:center;gap:12px;min-width:0;">
             <span class="rank-badge rank-${f.rank}">${f.rank}</span>
             <div style="min-width:0;">
-              <div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${f.name}</div>
-              <div style="font-size:11.5px;color:var(--text-3);margin-top:2px;">${f.code} · 规模 ${f.scale ?? "--"}亿 · 限额 ${f.limit_text}</div>
+              <div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${f.name || "--"}</div>
+              <div style="font-size:11.5px;color:var(--text-3);margin-top:2px;">${f.code || "--"} · 规模 ${f.scale ?? "--"}亿 · 限额 ${f.limit_text || "--"}</div>
             </div>
           </div>
-          <div class="num pos" style="font-size:15px;">+${f.return_1y.toFixed(2)}%</div>
+          <div class="num" style="font-size:15px;">${fmtSigned(f.return_1y)}</div>
         </a>
       `).join("") : `<div style="color:var(--text-3);font-size:13px;padding:20px 0;text-align:center;">运行 Update QDII Fund Data 后自动生成主动 TOP 5</div>`;
 
@@ -4462,8 +4701,9 @@
       }));
       document.querySelectorAll("[data-export]").forEach(b => b.addEventListener("click", () => {
         const s = b.dataset.export, rows = [["代码", "名称", "规模(亿)", "近1年(%)", "运作费率(%)", "首年成本(%)", "代销额度", "直销额度"]];
-        state.raw[s].forEach(i => rows.push([i.code, i.name, i.scale ?? "", i.return_1y ?? "", i.mgmt_custody_fee, i.first_year_cost, i.agency_limit_text, i.direct_limit_text]));
+        (state.raw[s] || []).forEach(i => rows.push([i.code ?? "", i.name ?? "", i.scale ?? "", i.return_1y ?? "", i.mgmt_custody_fee ?? "", i.first_year_cost ?? "", i.agency_limit_text ?? "", i.direct_limit_text ?? ""]));
         const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["\uFEFF" + rows.map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n")], { type: "text/csv;charset=utf-8" })); a.download = `${s}_funds.csv`; a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
       }));
 
       document.getElementById("etfSearch").addEventListener("input", e => { state.etf.search = e.target.value.trim().toLowerCase(); renderEtfTable(); });
@@ -4529,11 +4769,22 @@
 
     // ===== 初始化数据 =====
     async function initFunds() {
+      const updatedEl = document.getElementById("updatedAt");
       try {
-        const res = await fetch(`./data/funds.json?t=${Date.now()}`);
-        const json = await res.json();
-        state.raw = { nasdaq: json.nasdaq || [], sp500: json.sp500 || [], etfs: json.etfs || [], active_top5: json.active_top5 || [] };
-        document.getElementById("updatedAt").textContent = `基金更新：${json.updated_at}`;
+        let json = state.prefetchedFunds ? await state.prefetchedFunds : null;
+        state.prefetchedFunds = null;
+        if (!json) {
+          json = await fetchJsonWithRetry("./data/funds.json", { cache: "no-cache" }, { retries: 2, timeoutMs: 12000 });
+        }
+        if (!json || typeof json !== "object") throw new Error("invalid funds json");
+        state.raw = {
+          nasdaq: Array.isArray(json.nasdaq) ? json.nasdaq : [],
+          sp500: Array.isArray(json.sp500) ? json.sp500 : [],
+          etfs: Array.isArray(json.etfs) ? json.etfs : [],
+          active_top5: Array.isArray(json.active_top5) ? json.active_top5 : []
+        };
+        state.fundsLoaded = true;
+        updatedEl.textContent = `基金更新：${json.updated_at || "--"}`;
         document.getElementById("navNasdaqCount").textContent = state.raw.nasdaq.length;
         document.getElementById("navSp500Count").textContent = state.raw.sp500.length;
         document.getElementById("navEtfCount").textContent = state.raw.etfs.length;
@@ -4555,15 +4806,31 @@
             if (state.page === "etf") renderEtfPremChart(state.raw.etfs[0].code, "etfPremChart", "etfPremStats", "etfPrem");
           });
         }
-      } catch { document.getElementById("updatedAt").textContent = "基金数据加载失败"; }
+      } catch {
+        state.fundsPromise = null;
+        updatedEl.innerHTML = `基金数据加载失败 <button type="button" style="border:none;background:none;color:var(--accent);cursor:pointer;font-size:inherit;text-decoration:underline;padding:0;" data-retry-funds="1">点击重试</button>`;
+        const rb = updatedEl.querySelector("[data-retry-funds]");
+        if (rb) rb.addEventListener("click", () => { updatedEl.textContent = "基金加载中..."; ensureFundsLoaded(); });
+      }
     }
 
     async function initMarket() {
+      const mDateEl = document.getElementById("marketDate");
       try {
-        const res = await fetch(`./data/market.json?t=${Date.now()}`);
-        state.market = await res.json();
-        const { summary, sentiment, commentary, mag7, trade_date } = state.market;
-        document.getElementById("marketDate").textContent = `美股交易日：${trade_date}`;
+        let m = state.prefetchedMarket ? await state.prefetchedMarket : null;
+        state.prefetchedMarket = null;
+        if (!m) {
+          m = await fetchJsonWithRetry("./data/market.json", { cache: "no-cache" }, { retries: 2, timeoutMs: 12000 });
+        }
+        if (!m || typeof m !== "object") throw new Error("invalid market json");
+        state.market = m;
+        state.marketLoaded = true;
+        const summary = m.summary || {};
+        const sentiment = m.sentiment || {};
+        const commentary = m.commentary || {};
+        const mag7 = Array.isArray(m.mag7) ? m.mag7 : [];
+        const trade_date = m.trade_date || "--";
+        mDateEl.textContent = `美股交易日：${trade_date}`;
         document.getElementById("recapSource").textContent = commentary.source === "ai" ? "AI 复盘" : "自动复盘";
 
         // 4大仪表盘
@@ -4590,34 +4857,38 @@
         }
 
         const pe = summary.pe || { spx: 23.6, spx_pct: 78, ndx: 27.0 };
-        document.getElementById("spxPeVal").textContent = `${pe.spx}x`;
-        document.getElementById("spxPePct").textContent = `约 ${pe.spx_pct}% 分位`;
-        document.getElementById("spxPeThumb").style.left = `${Math.min(98, Math.max(2, pe.spx_pct))}%`;
-        document.getElementById("spxPeBadge").textContent = pe.spx_pct > 70 ? "偏高" : (pe.spx_pct < 30 ? "低估" : "适中");
-        document.getElementById("ndxPeVal").textContent = `${pe.ndx}x`;
-        document.getElementById("ndxPeThumb").style.left = `${Math.min(98, Math.max(2, (pe.ndx - 15) / 30 * 100))}%`;
-        document.getElementById("tnxMini").textContent = `${summary.tnx.close.toFixed(2)}%`;
+        const spxPe = pe.spx ?? 23.6;
+        const spxPct = pe.spx_pct ?? 78;
+        const ndxPe = pe.ndx ?? 27.0;
+        document.getElementById("spxPeVal").textContent = `${spxPe}x`;
+        document.getElementById("spxPePct").textContent = `约 ${spxPct}% 分位`;
+        document.getElementById("spxPeThumb").style.left = `${Math.min(98, Math.max(2, spxPct))}%`;
+        document.getElementById("spxPeBadge").textContent = spxPct > 70 ? "偏高" : (spxPct < 30 ? "低估" : "适中");
+        document.getElementById("ndxPeVal").textContent = `${ndxPe}x`;
+        document.getElementById("ndxPeThumb").style.left = `${Math.min(98, Math.max(2, (ndxPe - 15) / 30 * 100))}%`;
+        const tnxClose = summary.tnx && summary.tnx.close != null ? Number(summary.tnx.close) : null;
+        document.getElementById("tnxMini").textContent = tnxClose != null && !Number.isNaN(tnxClose) ? `${tnxClose.toFixed(2)}%` : "--";
 
         // 综合温度条
-        document.getElementById("tSpxPe").textContent = `${pe.spx}x (${pe.spx_pct}%)`;
-        document.getElementById("tSpxTag").textContent = pe.spx_pct > 70 ? "偏高" : "适中";
-        document.getElementById("tNdxPe").textContent = `${pe.ndx}x`;
+        document.getElementById("tSpxPe").textContent = `${spxPe}x (${spxPct}%)`;
+        document.getElementById("tSpxTag").textContent = spxPct > 70 ? "偏高" : "适中";
+        document.getElementById("tNdxPe").textContent = `${ndxPe}x`;
         document.getElementById("tFg").textContent = fgV != null ? `${fgV}分` : "--";
-        document.getElementById("tFgTag").textContent = fgV < 35 ? "恐慌" : (fgV > 65 ? "贪婪" : "中性");
+        document.getElementById("tFgTag").textContent = fgV == null ? "--" : (fgV < 35 ? "恐慌" : (fgV > 65 ? "贪婪" : "中性"));
         document.getElementById("tVix").textContent = vixV ?? "--";
-        document.getElementById("tVixTag").textContent = vixV > 25 ? "警惕" : "正常";
-        document.getElementById("tempSummary").textContent = sentiment.overall_label;
+        document.getElementById("tVixTag").textContent = vixV == null ? "--" : (vixV > 25 ? "警惕" : "正常");
+        document.getElementById("tempSummary").textContent = sentiment.overall_label || "综合标普 PE、纳指 PE、恐慌贪婪与 VIX 计算";
 
         // 指数多周期
-        const ndx = summary.ndx, spx = summary.spx;
-        document.getElementById("kpiNdx").textContent = ndx.close.toLocaleString();
+        const ndx = summary.ndx || {}, spx = summary.spx || {};
+        document.getElementById("kpiNdx").textContent = ndx.close != null ? Number(ndx.close).toLocaleString() : "--";
         document.getElementById("kpiNdxChg").innerHTML = fmtSigned(ndx.chg_pct);
         document.getElementById("ndx1y").innerHTML = fmtSigned(ndx.ret_1y);
         document.getElementById("ndx6m").innerHTML = fmtSigned(ndx.ret_6m);
         document.getElementById("ndx1m").innerHTML = fmtSigned(ndx.ret_1m);
         document.getElementById("ndx15d").innerHTML = fmtSigned(ndx.ret_15d);
 
-        document.getElementById("kpiSpx").textContent = spx.close.toLocaleString();
+        document.getElementById("kpiSpx").textContent = spx.close != null ? Number(spx.close).toLocaleString() : "--";
         document.getElementById("kpiSpxChg").innerHTML = fmtSigned(spx.chg_pct);
         document.getElementById("spx1y").innerHTML = fmtSigned(spx.ret_1y);
         document.getElementById("spx6m").innerHTML = fmtSigned(spx.ret_6m);
@@ -4625,16 +4896,17 @@
         document.getElementById("spx15d").innerHTML = fmtSigned(spx.ret_15d);
 
         // 复盘与红绿灯
-        document.getElementById("recapHeadline").textContent = commentary.headline;
-        document.getElementById("recapBody").innerHTML = commentary.paragraphs.map(p => `<p>${p}</p>`).join("");
-        document.getElementById("mag7Row").innerHTML = mag7.map(m => `<span class="mag7-chip">${m.name} ${fmtSigned(m.chg_pct)}</span>`).join("");
+        document.getElementById("recapHeadline").textContent = commentary.headline || "";
+        document.getElementById("recapBody").innerHTML = (Array.isArray(commentary.paragraphs) ? commentary.paragraphs : []).map(p => `<p>${p}</p>`).join("");
+        document.getElementById("mag7Row").innerHTML = mag7.map(mItem => `<span class="mag7-chip">${mItem.name || mItem.symbol || "--"} ${fmtSigned(mItem.chg_pct)}</span>`).join("");
         const banner = document.getElementById("overallLight");
-        banner.className = `light-banner ${sentiment.overall_light}`;
-        banner.innerHTML = `<span class="dot ${sentiment.overall_light}"></span><span>${sentiment.overall_label}</span>`;
-        document.getElementById("sentimentList").innerHTML = sentiment.indicators.map(ind => `
+        const lightKey = sentiment.overall_light || "yellow";
+        banner.className = `light-banner ${lightKey}`;
+        banner.innerHTML = `<span class="dot ${lightKey}"></span><span>${sentiment.overall_label || "数据加载完成"}</span>`;
+        document.getElementById("sentimentList").innerHTML = (Array.isArray(sentiment.indicators) ? sentiment.indicators : []).map(ind => `
           <div class="sentiment-row">
-            <div><div class="s-name">${ind.name}</div><div class="s-desc" title="${ind.rule}">${ind.detail}</div></div>
-            <div class="s-right"><span class="s-val">${ind.value_text}</span><span class="s-badge"><span class="dot ${ind.light}"></span>${ind.status_text}</span></div>
+            <div><div class="s-name">${ind.name || "--"}</div><div class="s-desc" title="${ind.rule || ""}">${ind.detail || ""}</div></div>
+            <div class="s-right"><span class="s-val">${ind.value_text ?? "--"}</span><span class="s-badge"><span class="dot ${ind.light || "yellow"}"></span>${ind.status_text || "--"}</span></div>
           </div>
         `).join("");
 
@@ -4646,12 +4918,14 @@
           if (state.page === "home") {
             renderMonthlyChart();
             renderFxChart("ndx");
-            renderPeRefChart(state.activePeRange);
-            renderYearlyChart(state.activeYr);
-            renderGrowthChart();
           }
         });
-      } catch { document.getElementById("marketDate").textContent = "请先运行 Update US Market 生成新版大盘数据"; }
+      } catch {
+        state.marketPromise = null;
+        mDateEl.innerHTML = `大盘数据加载失败 <button type="button" style="border:none;background:none;color:var(--accent);cursor:pointer;font-size:inherit;text-decoration:underline;padding:0;" data-retry-market="1">点击重试</button>`;
+        const rb = mDateEl.querySelector("[data-retry-market]");
+        if (rb) rb.addEventListener("click", () => { mDateEl.textContent = "美股加载中..."; ensureMarketLoaded(); });
+      }
     }
 
     bindControls();
