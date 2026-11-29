@@ -2,11 +2,18 @@ import json
 import math
 import os
 import re
+import sys
 from datetime import datetime, timezone, timedelta
 import numpy as np
 import pandas as pd
 import requests
 import yfinance as yf
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+from us_overnight import get_us_overnight_quote, get_us_session_info
 
 OUTPUT_FILE = "data/market.json"
 MAG7 = {
@@ -478,10 +485,36 @@ def main():
         summary, mag7_list, overall_light, ndx_dd_data["current_dd"], ma200_bias, tnx_chg_bp
     )
 
+    now_utc = datetime.now(timezone.utc)
+    session_info = get_us_session_info(now_utc)
+    overnight_benchmarks = {
+        sym: get_us_overnight_quote(sym, now_dt=now_utc)
+        for sym in ("QQQ", "SPY")
+    }
+
     tz_bj = timezone(timedelta(hours=8))
     output = {
         "updated_at": datetime.now(tz_bj).strftime("%Y-%m-%d %H:%M:%S"),
         "trade_date": ndx_stat["date"],
+        "overnight": {
+            "is_overnight": session_info["is_overnight"],
+            "session": session_info["session"],
+            "et_time": session_info["et_time"],
+            "benchmarks": {
+                sym: {
+                    "symbol": sym,
+                    "overnight_applied": bool(q.get("overnight_applied")),
+                    "data_source": q.get("data_source", "static"),
+                    "fallback_reason": q.get("fallback_reason"),
+                    "regular_close": q.get("regular_close"),
+                    "overnight_price": q.get("overnight_price"),
+                    "overnight_chg_pct": q.get("overnight_chg_pct"),
+                    "executed_checks": q.get("executed_checks", []),
+                    "skipped_checks": q.get("skipped_checks", []),
+                }
+                for sym, q in overnight_benchmarks.items()
+            }
+        },
         "summary": summary,
         "mag7": mag7_list,
         "sentiment": {

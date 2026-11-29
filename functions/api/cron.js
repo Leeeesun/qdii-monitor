@@ -143,7 +143,7 @@ export async function onRequestPost({ request, env }) {
       return Response.json({ ok: true, msg: `已推送 Bark：${changes.length} 项额度变动` });
     }
 
-    // 2. 场内高溢价检查（读取 data.etfs 数组中的 premium 字段）
+    // 2. 场内高溢价检查（优先以 dynamic_premium 为准，夜盘修正生效时展示动静态对比与数据源）
     if (taskId === "qdii-push-premium") {
       if (settings.premiumEnabled === false) {
         return Response.json({ ok: true, msg: "场内高溢价提醒已关闭，跳过" });
@@ -154,14 +154,23 @@ export async function onRequestPost({ request, env }) {
       const data = await res.json();
       const etfs = Array.isArray(data) ? data : (data?.etfs || data?.funds || data?.list || []);
 
+      const srcLabelMap = { yahoo: "Yahoo", eastmoney: "东方财富", finnhub: "Finnhub" };
       const alerts = [];
+      let hasOvernight = false;
       for (const f of etfs) {
         if (!f || typeof f !== "object") continue;
-        const rawP = f.premium ?? f.premiumRate ?? f.discount_rt;
-        if (rawP === null || rawP === undefined || rawP === "") continue;
-        const p = Number(rawP);
-        if (Number.isFinite(p) && p >= threshold) {
-          alerts.push(`${f.name || f.code} (${f.code || ""}): 溢价 ${p.toFixed(2)}%`);
+        const rawDyn = f.dynamic_premium ?? f.premium ?? f.premiumRate ?? f.discount_rt;
+        if (rawDyn === null || rawDyn === undefined || rawDyn === "") continue;
+        const dynP = Number(rawDyn);
+        if (!Number.isFinite(dynP) || dynP < threshold) continue;
+        const rawStatic = f.static_premium ?? f.premium ?? f.premiumRate ?? f.discount_rt;
+        const staticP = rawStatic !== null && rawStatic !== undefined && rawStatic !== "" ? Number(rawStatic) : NaN;
+        if (f.overnight_applied && Number.isFinite(staticP)) {
+          hasOvernight = true;
+          const srcName = srcLabelMap[f.data_source] || f.data_source || "夜盘";
+          alerts.push(`${f.name || f.code} (${f.code || ""}): 动态溢价 ${dynP.toFixed(2)}% / 静态 ${staticP.toFixed(2)}% [${srcName}]`);
+        } else {
+          alerts.push(`${f.name || f.code} (${f.code || ""}): 溢价 ${dynP.toFixed(2)}%`);
         }
       }
 
@@ -169,7 +178,10 @@ export async function onRequestPost({ request, env }) {
         return Response.json({ ok: true, msg: `无溢价 ≥ ${threshold}% 的场内 ETF，未推送` });
       }
 
-      await sendBark(settings, `QDII 场内高溢价提醒 (≥${threshold}%)`, alerts.slice(0, 12).join("\n"));
+      const title = hasOvernight
+        ? `QDII 场内高溢价提醒 (≥${threshold}% · 夜盘修正)`
+        : `QDII 场内高溢价提醒 (≥${threshold}%)`;
+      await sendBark(settings, title, alerts.slice(0, 12).join("\n"));
       return Response.json({ ok: true, msg: `已推送 Bark：${alerts.length} 只高溢价 ETF` });
     }
 

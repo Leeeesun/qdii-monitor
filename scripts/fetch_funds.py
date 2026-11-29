@@ -2,12 +2,19 @@ import json
 import math
 import os
 import re
+import sys
 import time
 from datetime import datetime, timezone, timedelta
 import akshare as ak
 import pandas as pd
 import requests
 from bs4 import BeautifulSoup
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+from us_overnight import calc_dual_premium, get_us_overnight_quote, get_us_session_info
 
 NASDAQ_KW = r"纳斯达克|纳指"
 SP500_KW = r"标普"
@@ -19,22 +26,22 @@ LIMIT_TITLE_KWS = [
 ]
 
 TRACKED_ETFS = [
-    {"code": "159509", "mkt": "sz", "name": "景顺长城纳斯达克科技ETF(QDII)", "index": "纳斯达克科技市值加权"},
-    {"code": "159501", "mkt": "sz", "name": "嘉实纳斯达克100ETF(QDII)", "index": "纳斯达克100"},
-    {"code": "159696", "mkt": "sz", "name": "易方达纳斯达克100ETF(QDII)", "index": "纳斯达克100"},
-    {"code": "513100", "mkt": "sh", "name": "国泰纳斯达克100ETF", "index": "纳斯达克100"},
-    {"code": "159659", "mkt": "sz", "name": "招商纳斯达克100ETF(QDII)", "index": "纳斯达克100"},
-    {"code": "159941", "mkt": "sz", "name": "广发纳斯达克100ETF", "index": "纳斯达克100"},
-    {"code": "513870", "mkt": "sh", "name": "富国纳斯达克100ETF(QDII)", "index": "纳斯达克100"},
-    {"code": "513300", "mkt": "sh", "name": "华夏纳斯达克100ETF(QDII)", "index": "纳斯达克100"},
-    {"code": "513390", "mkt": "sh", "name": "博时纳斯达克100ETF(QDII)", "index": "纳斯达克100"},
-    {"code": "159660", "mkt": "sz", "name": "汇添富纳斯达克100ETF(QDII)", "index": "纳斯达克100"},
-    {"code": "159632", "mkt": "sz", "name": "华安纳斯达克100ETF(QDII)", "index": "纳斯达克100"},
-    {"code": "513110", "mkt": "sh", "name": "华泰柏瑞纳斯达克100ETF", "index": "纳斯达克100"},
-    {"code": "159513", "mkt": "sz", "name": "大成纳斯达克100ETF(QDII)", "index": "纳斯达克100"},
-    {"code": "513500", "mkt": "sh", "name": "博时标普500ETF", "index": "标普500"},
-    {"code": "159612", "mkt": "sz", "name": "国泰标普500ETF(QDII)", "index": "标普500"},
-    {"code": "513650", "mkt": "sh", "name": "南方标普500ETF(QDII)", "index": "标普500"},
+    {"code": "159509", "mkt": "sz", "name": "景顺长城纳斯达克科技ETF(QDII)", "index": "纳斯达克科技市值加权", "symbol": "QQQ"},
+    {"code": "159501", "mkt": "sz", "name": "嘉实纳斯达克100ETF(QDII)", "index": "纳斯达克100", "symbol": "QQQ"},
+    {"code": "159696", "mkt": "sz", "name": "易方达纳斯达克100ETF(QDII)", "index": "纳斯达克100", "symbol": "QQQ"},
+    {"code": "513100", "mkt": "sh", "name": "国泰纳斯达克100ETF", "index": "纳斯达克100", "symbol": "QQQ"},
+    {"code": "159659", "mkt": "sz", "name": "招商纳斯达克100ETF(QDII)", "index": "纳斯达克100", "symbol": "QQQ"},
+    {"code": "159941", "mkt": "sz", "name": "广发纳斯达克100ETF", "index": "纳斯达克100", "symbol": "QQQ"},
+    {"code": "513870", "mkt": "sh", "name": "富国纳斯达克100ETF(QDII)", "index": "纳斯达克100", "symbol": "QQQ"},
+    {"code": "513300", "mkt": "sh", "name": "华夏纳斯达克100ETF(QDII)", "index": "纳斯达克100", "symbol": "QQQ"},
+    {"code": "513390", "mkt": "sh", "name": "博时纳斯达克100ETF(QDII)", "index": "纳斯达克100", "symbol": "QQQ"},
+    {"code": "159660", "mkt": "sz", "name": "汇添富纳斯达克100ETF(QDII)", "index": "纳斯达克100", "symbol": "QQQ"},
+    {"code": "159632", "mkt": "sz", "name": "华安纳斯达克100ETF(QDII)", "index": "纳斯达克100", "symbol": "QQQ"},
+    {"code": "513110", "mkt": "sh", "name": "华泰柏瑞纳斯达克100ETF", "index": "纳斯达克100", "symbol": "QQQ"},
+    {"code": "159513", "mkt": "sz", "name": "大成纳斯达克100ETF(QDII)", "index": "纳斯达克100", "symbol": "QQQ"},
+    {"code": "513500", "mkt": "sh", "name": "博时标普500ETF", "index": "标普500", "symbol": "SPY"},
+    {"code": "159612", "mkt": "sz", "name": "国泰标普500ETF(QDII)", "index": "标普500", "symbol": "SPY"},
+    {"code": "513650", "mkt": "sh", "name": "南方标普500ETF(QDII)", "index": "标普500", "symbol": "SPY"},
 ]
 
 HEADERS = {
@@ -466,13 +473,22 @@ def fetch_etf_kline_fast(mkt, code):
     return kline
 
 
-def fetch_etf_list(fees_cache, today_utc):
+def fetch_etf_list(fees_cache, today_utc, now_dt=None, overnight_quotes=None):
     quotes = fetch_etf_quotes_fast()
+    session_info = get_us_session_info(now_dt)
+    if overnight_quotes is None:
+        unique_symbols = sorted({e.get("symbol", "QQQ") for e in TRACKED_ETFS})
+        overnight_quotes = {
+            sym: get_us_overnight_quote(sym, now_dt=now_dt)
+            for sym in unique_symbols
+        }
+
     etf_results = []
     etf_history = {}
 
     for meta in TRACKED_ETFS:
         code, mkt = meta["code"], meta["mkt"]
+        track_sym = meta.get("symbol", "QQQ")
         q = quotes.get(code, {})
         price, chg_pct, turnover = q.get("price"), q.get("chg_pct"), q.get("turnover")
 
@@ -508,11 +524,14 @@ def fetch_etf_list(fees_cache, today_utc):
         if price is None and kline:
             price = round(kline[-1][1], 3)
 
-        premium = None
-        if price and latest_nav and latest_nav > 0:
-            premium = round((price - latest_nav) / latest_nav * 100, 2)
-        elif prem_vals:
-            premium = prem_vals[-1]
+        oq = overnight_quotes.get(track_sym)
+        dual = calc_dual_premium(
+            price=price,
+            latest_nav=latest_nav,
+            fallback_hist_premium=(prem_vals[-1] if prem_vals else None),
+            overnight_quote=oq,
+        )
+        premium = dual["dynamic_premium"]
 
         prem_stats = {"min": None, "max": None, "percentile": None}
         tail90 = prem_vals[-90:]
@@ -526,8 +545,17 @@ def fetch_etf_list(fees_cache, today_utc):
         inline_vals = prem_vals[-ETF_INLINE_HISTORY_DAYS:]
         etf_results.append({
             "code": code, "name": meta["name"], "index": meta["index"],
-            "price": price, "nav": latest_nav, "nav_date": latest_nav_date,
-            "chg_pct": chg_pct, "premium": premium, "scale": scale_val,
+            "tracking_symbol": track_sym,
+            "price": price, "nav": latest_nav, "estimated_nav": dual["estimated_nav"],
+            "nav_date": latest_nav_date,
+            "chg_pct": chg_pct, "premium": premium,
+            "static_premium": dual["static_premium"],
+            "dynamic_premium": dual["dynamic_premium"],
+            "overnight_applied": dual["overnight_applied"],
+            "overnight_chg_pct": dual["overnight_chg_pct"],
+            "data_source": dual["data_source"],
+            "fallback_reason": dual["fallback_reason"],
+            "scale": scale_val,
             "return_1y": ret_1y, "mgmt_custody_fee": fee_info.get("mgmt_custody_fee", 0.0),
             "turnover": turnover, "detail_url": f"https://fund.eastmoney.com/{code}.html",
             "premium_history": {
@@ -538,8 +566,27 @@ def fetch_etf_list(fees_cache, today_utc):
             }
         })
 
-    etf_results.sort(key=lambda x: (x["premium"] if x["premium"] is not None else -999), reverse=True)
-    return etf_results, etf_history
+    etf_results.sort(key=lambda x: (x["dynamic_premium"] if x["dynamic_premium"] is not None else -999), reverse=True)
+    us_overnight_meta = {
+        "is_overnight": session_info["is_overnight"],
+        "session": session_info["session"],
+        "et_time": session_info["et_time"],
+        "quotes": {
+            sym: {
+                "symbol": sym,
+                "overnight_applied": bool((q or {}).get("overnight_applied")),
+                "data_source": (q or {}).get("data_source", "static"),
+                "fallback_reason": (q or {}).get("fallback_reason"),
+                "regular_close": (q or {}).get("regular_close"),
+                "overnight_price": (q or {}).get("overnight_price"),
+                "overnight_chg_pct": (q or {}).get("overnight_chg_pct"),
+                "executed_checks": (q or {}).get("executed_checks", []),
+                "skipped_checks": (q or {}).get("skipped_checks", []),
+            }
+            for sym, q in overnight_quotes.items()
+        }
+    }
+    return etf_results, etf_history, us_overnight_meta
 
 
 def build_active_top5(purchase_df, rank_df):
@@ -895,7 +942,7 @@ def main():
     nasdaq_list.sort(key=sort_fn)
     sp500_list.sort(key=sort_fn)
 
-    etf_list, etf_history = fetch_etf_list(fees_cache, today_utc)
+    etf_list, etf_history, us_overnight_meta = fetch_etf_list(fees_cache, today_utc, now_dt=today_utc)
     active_top5 = build_active_top5(purchase_df, rank_df)
 
     # 先原子落盘数据与缓存，再发送 Bark 推送（避免写文件失败导致重复告警或页面数据滞后）
@@ -908,6 +955,7 @@ def main():
 
     output = {
         "updated_at": now_bj.strftime("%Y-%m-%d %H:%M:%S"),
+        "us_overnight": us_overnight_meta,
         "nasdaq": nasdaq_list,
         "sp500": sp500_list,
         "etfs": etf_list,

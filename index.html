@@ -2682,7 +2682,7 @@
         }
         const link = item.notice_url || item.detail_url || "#";
         const statusCell = item._cat === "场内 ETF"
-          ? `溢价 ${premRiskBadge(item.premium)}`
+          ? `溢价 ${etfPremiumDisplayHtml(item)}`
           : `代销 ${limitBadge(item.agency_limit_text, item.agency_limit_num, "agency")} · 直销 ${limitBadge(item.direct_limit_text, item.direct_limit_num, item.direct_source)}`;
         return `<tr>
           <td>
@@ -3362,6 +3362,26 @@
       else if (n < 0) { cls = "risk-low"; lbl = "折价"; }
       return `${fmtSigned(n)}<span class="risk-badge ${cls}">${lbl}</span>`;
     }
+    function formatDataSourceLabel(src) {
+      const map = { yahoo: "Yahoo", eastmoney: "东方财富", finnhub: "Finnhub" };
+      if (!src || src === "static" || src === "none") return "";
+      return map[src] || String(src).replace(/[<>&"']/g, "");
+    }
+    function getEffectivePremium(e) {
+      if (!e || typeof e !== "object") return null;
+      return e.dynamic_premium ?? e.premium ?? null;
+    }
+    function etfOvernightSubHtml(e) {
+      if (!e || !e.overnight_applied) return "";
+      const statP = Number(e.static_premium);
+      if (!Number.isFinite(statP)) return "";
+      const src = formatDataSourceLabel(e.data_source);
+      const statText = `${statP > 0 ? "+" : ""}${statP.toFixed(2)}%`;
+      return `<span class="sub-line">动态 / 静态 ${statText}${src ? ` · ${src}` : ""}</span>`;
+    }
+    function etfPremiumDisplayHtml(e) {
+      return `${premRiskBadge(getEffectivePremium(e))}${etfOvernightSubHtml(e)}`;
+    }
 
     // ===== 历史 PE 高位表 & 历史图表 =====
     function renderPeHighTable(key) {
@@ -3635,14 +3655,19 @@
       const validVals = vals.filter(v => typeof v === "number" && Number.isFinite(v));
       const minV = validVals.length ? Math.min(...validVals) : null;
       const maxV = validVals.length ? Math.max(...validVals) : null;
-      const curP = etf.premium;
+      const curP = getEffectivePremium(etf);
       const pct = (validVals.length && curP != null) ? Math.round(validVals.filter(v => v <= curP).length / validVals.length * 100) : null;
       const lbl = rk === "all" ? "全部历史" : `近 ${rk} 天`;
       const titleId = chartKey === "homeEtf" ? "homeEtfTitle" : "etfPremTitle";
       const tEl = document.getElementById(titleId);
       if (tEl) tEl.textContent = chartKey === "homeEtf" ? `场内 ETF 溢价走势（${lbl}）` : `溢价率历史走势（${lbl}）`;
+      const statP = Number(etf.static_premium);
+      const srcLbl = formatDataSourceLabel(etf.data_source);
+      const curPremHtml = (etf.overnight_applied && Number.isFinite(statP))
+        ? `<span>当前动态溢价：<strong>${curP != null ? Number(curP).toFixed(2) + "%" : "--"}</strong>（静态 ${statP.toFixed(2)}%${srcLbl ? " · " + srcLbl : ""}）</span>`
+        : `<span>当前溢价：<strong>${curP != null ? Number(curP).toFixed(2) + "%" : "--"}</strong></span>`;
       document.getElementById(statsId).innerHTML = `
-        <span>当前溢价：<strong>${curP != null ? Number(curP).toFixed(2) + "%" : "--"}</strong></span>
+        ${curPremHtml}
         <span>${lbl}区间：<strong>${minV != null ? minV.toFixed(2) + "% ~ " + maxV.toFixed(2) + "%" : "--"}</strong></span>
         <span>区间分位：<strong>${pct != null ? pct + "%" : "--"}</strong></span>
       `;
@@ -4363,7 +4388,7 @@
         ["规模(亿)", i => i.scale != null ? `${i.scale} 亿` : "--"],
         ["近1年收益", i => fmtSigned(i.return_1y)],
         ["运作费率", i => fmtPct(i.mgmt_custody_fee)],
-        ["代销额度 / 溢价", i => i.agency_limit_text || premRiskBadge(i.premium)],
+        ["代销额度 / 溢价", i => i.agency_limit_text || etfPremiumDisplayHtml(i)],
         ["直销额度 / 成交额", i => i.direct_limit_text || (i.turnover != null ? `${i.turnover} 亿` : "--")],
         ["首年综合成本", i => i.first_year_cost != null ? fmtPct(i.first_year_cost) : "--"]
       ];
@@ -4564,7 +4589,8 @@
       const rawEtfs = Array.isArray(state.raw.etfs) ? state.raw.etfs : [];
       const filtered = rawEtfs.filter(e => {
         if (cfg.idx !== "ALL" && !String(e.index || "").includes(cfg.idx)) return false;
-        if (cfg.lowPremOnly && (e.premium === null || e.premium === undefined || Number(e.premium) >= 1)) return false;
+        const effP = getEffectivePremium(e);
+        if (cfg.lowPremOnly && (effP === null || effP === undefined || Number(effP) >= 1)) return false;
         if (cfg.search && !String(e.name || "").toLowerCase().includes(cfg.search) && !String(e.code || "").includes(cfg.search)) return false;
         return true;
       });
@@ -4576,7 +4602,8 @@
           const va = String(a[cfg.sortKey] ?? ""), vb = String(b[cfg.sortKey] ?? "");
           return cfg.sortDir === "asc" ? va.localeCompare(vb) : vb.localeCompare(va);
         }
-        const rawA = a[cfg.sortKey], rawB = b[cfg.sortKey];
+        const rawA = cfg.sortKey === "premium" ? getEffectivePremium(a) : a[cfg.sortKey];
+        const rawB = cfg.sortKey === "premium" ? getEffectivePremium(b) : b[cfg.sortKey];
         const va = (rawA === null || rawA === undefined || Number.isNaN(Number(rawA))) ? (cfg.sortDir === "asc" ? Number.MAX_SAFE_INTEGER : -Number.MAX_SAFE_INTEGER) : Number(rawA);
         const vb = (rawB === null || rawB === undefined || Number.isNaN(Number(rawB))) ? (cfg.sortDir === "asc" ? Number.MAX_SAFE_INTEGER : -Number.MAX_SAFE_INTEGER) : Number(rawB);
         return cfg.sortDir === "asc" ? va - vb : vb - va;
@@ -4588,6 +4615,10 @@
         const detailUrl = e.detail_url || `https://fund.eastmoney.com/${e.code}.html`;
         const scaleVal = e.scale != null && !Number.isNaN(Number(e.scale)) ? Number(e.scale).toFixed(2) : "--";
         const turnVal = e.turnover != null && !Number.isNaN(Number(e.turnover)) ? Number(e.turnover).toFixed(2) : "--";
+        const effP = getEffectivePremium(e);
+        const navSub = (e.overnight_applied && e.estimated_nav != null)
+          ? `估净 ${e.estimated_nav} / 净值 ${e.nav ?? "--"} (${e.nav_date || "--"})`
+          : `净值 ${e.nav ?? "--"} (${e.nav_date || "--"})`;
         return `<tr>
           <td class="etf-col-opt"><div class="row-actions">
             <button class="star-btn ${isFav ? "starred" : ""}" data-fav="${e.code}" type="button"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></button>
@@ -4603,7 +4634,8 @@
           </td>
           <td class="etf-col-mobile">
             <div class="mobile-quota-stack">
-              <div class="mobile-quota-line"><span class="mobile-quota-lbl">溢价</span>${premRiskBadge(e.premium)}</div>
+              <div class="mobile-quota-line"><span class="mobile-quota-lbl">溢价</span>${premRiskBadge(effP)}</div>
+              ${etfOvernightSubHtml(e)}
               <div class="mobile-quota-line"><span class="mobile-quota-lbl">涨跌</span>${fmtSigned(e.chg_pct)}</div>
             </div>
           </td>
@@ -4612,9 +4644,9 @@
           <td class="etf-col-ret1y num">${miniRetHtml(e.return_1y)}</td>
           <td class="etf-col-chg num">${fmtSigned(e.chg_pct)}</td>
           <td class="etf-col-fee num">${fmtPct(e.mgmt_custody_fee)}</td>
-          <td class="etf-col-prem num">${premRiskBadge(e.premium)}</td>
+          <td class="etf-col-prem num">${etfPremiumDisplayHtml(e)}</td>
           <td class="etf-col-turn num">${turnVal}</td>
-          <td class="etf-col-nav num" style="white-space:nowrap;"><strong>${e.price ?? "--"}</strong><span class="sub-line">净值 ${e.nav ?? "--"} (${e.nav_date || "--"})</span></td>
+          <td class="etf-col-nav num" style="white-space:nowrap;"><strong>${e.price ?? "--"}</strong><span class="sub-line">${navSub}</span></td>
         </tr>`;
       }).join("") : `<tr><td colspan="12" style="text-align:center;color:var(--text-3);padding:36px;">运行一次 Update QDII Fund Data 后即显示场内 ETF</td></tr>`;
       tbody.querySelectorAll("[data-copy]").forEach(b => b.addEventListener("click", () => copyText(b.dataset.copy, b)));
@@ -4644,14 +4676,15 @@
       // 场内 ETF 溢价预警卡片墙
       const etfs = state.raw.etfs || [];
       document.getElementById("etfWarnGrid").innerHTML = etfs.length ? etfs.map(e => {
-        const p = e.premium ?? 0;
+        const effP = getEffectivePremium(e);
+        const p = effP ?? 0;
         const barW = Math.min(100, Math.max(4, Math.abs(p) * 10));
         const barCol = p >= 3 ? "#dc2626" : (p >= 1 ? "#f59e0b" : "#16a34a");
         return `
           <div class="card hoverable warn-card">
             <div class="warn-head">
               <div><a class="code-badge" href="${e.detail_url}" target="_blank" rel="noopener">${e.code}</a><div class="warn-name" style="margin-top:5px;">${e.name}</div></div>
-              <div style="text-align:right;"><div class="warn-prem">${premRiskBadge(e.premium)}</div></div>
+              <div style="text-align:right;"><div class="warn-prem">${premRiskBadge(effP)}</div>${etfOvernightSubHtml(e)}</div>
             </div>
             <div class="warn-bar-bg"><div class="warn-bar-fill" style="width:${barW}%;background:${barCol};"></div></div>
             <div class="warn-meta">
@@ -4783,8 +4816,18 @@
           etfs: Array.isArray(json.etfs) ? json.etfs : [],
           active_top5: Array.isArray(json.active_top5) ? json.active_top5 : []
         };
+        state.usOvernight = json.us_overnight || null;
         state.fundsLoaded = true;
-        updatedEl.textContent = `基金更新：${json.updated_at || "--"}`;
+        const overnightSources = [...new Set(
+          state.raw.etfs
+            .filter(e => e && e.overnight_applied)
+            .map(e => formatDataSourceLabel(e.data_source))
+            .filter(Boolean)
+        )];
+        const overnightSuffix = overnightSources.length
+          ? ` · 美股夜盘动态修正(${overnightSources.join("/")})`
+          : "";
+        updatedEl.textContent = `基金更新：${json.updated_at || "--"}${overnightSuffix}`;
         document.getElementById("navNasdaqCount").textContent = state.raw.nasdaq.length;
         document.getElementById("navSp500Count").textContent = state.raw.sp500.length;
         document.getElementById("navEtfCount").textContent = state.raw.etfs.length;
