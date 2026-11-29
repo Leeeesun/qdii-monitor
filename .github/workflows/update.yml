@@ -26,6 +26,8 @@ jobs:
         run: pip install --upgrade pip && pip install akshare pandas requests beautifulsoup4
 
       - name: Fetch fund quota and fee data
+              env:
+                        FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
         run: python scripts/fetch_funds.py
 
       - name: Commit and push if changed
