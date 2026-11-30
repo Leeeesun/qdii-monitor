@@ -55,7 +55,9 @@ OVERRIDE_FILE = "data/direct_overrides.json"
 AGENCY_OVERRIDE_FILE = "data/agency_overrides.json"
 OUTPUT_FILE = "data/funds.json"
 ETF_HISTORY_FILE = "data/etf_history.json"
+FUND_HISTORY_FILE = "data/fund_history.json"
 ETF_INLINE_HISTORY_DAYS = 90
+FUND_HISTORY_DAYS = 120
 CACHE_TTL_DAYS = 7
 
 
@@ -350,26 +352,50 @@ def fetch_latest_limit_notice(code, share_class, notices_cache, need_body=False)
     }
 
 
-def fetch_pingzhong_extra(code, full_nav=False):
-    url = f"https://fund.eastmoney.com/pingzhongdata/{code}.js"
-    ret_1y, scale_yi, nav_map = None, None, {}
-    try:
-        res = requests.get(url, headers=HEADERS, timeout=8)
-        txt = res.text
-        m_1y = re.search(r'var\s+syl_1n\s*=\s*"([^"]+)"', txt)
-        if m_1y and m_1y.group(1).strip() != "":
-            ret_1y = round(float(m_1y.group(1)), 2)
-        m_sc = re.search(r"var\s+Data_fluctuationScale\s*=\s*(\{.*?\});", txt)
-        if m_sc:
+def parse_pingzhong_payload(txt, full_nav=False, max_nav_days=FUND_HISTORY_DAYS):
+    ret_1y, scale_yi, nav_map, scale_points = None, None, {}, []
+    if not txt:
+        return ret_1y, scale_yi, nav_map, scale_points
+    m_1y = re.search(r'var\s+syl_1n\s*=\s*"([^"]+)"', txt)
+    if m_1y and m_1y.group(1).strip() != "":
+        try:
+            v = float(m_1y.group(1))
+            if math.isfinite(v):
+                ret_1y = round(v, 2)
+        except Exception:
+            pass
+    m_sc = re.search(r"var\s+Data_fluctuationScale\s*=\s*(\{.*?\});", txt)
+    if m_sc:
+        try:
             sc_obj = json.loads(m_sc.group(1))
+            cats = sc_obj.get("categories") or []
             series = sc_obj.get("series") or []
             if series and series[-1].get("y") is not None:
-                scale_yi = round(float(series[-1]["y"]), 2)
-        m_nav = re.search(r"var\s+Data_netWorthTrend\s*=\s*(\[.*?\]);", txt)
-        if m_nav:
+                v = float(series[-1]["y"])
+                if math.isfinite(v):
+                    scale_yi = round(v, 2)
+            for idx, item in enumerate(series):
+                if not isinstance(item, dict) or item.get("y") is None:
+                    continue
+                d_str = str(cats[idx])[:10] if idx < len(cats) else ""
+                if not re.match(r"^\d{4}-\d{2}-\d{2}$", d_str):
+                    continue
+                try:
+                    yv = float(item["y"])
+                    if math.isfinite(yv):
+                        scale_points.append([d_str, round(yv, 2)])
+                except Exception:
+                    continue
+            if len(scale_points) > 16:
+                scale_points = scale_points[-16:]
+        except Exception:
+            pass
+    m_nav = re.search(r"var\s+Data_netWorthTrend\s*=\s*(\[.*?\]);", txt)
+    if m_nav:
+        try:
             arr = json.loads(m_nav.group(1))
-            if not full_nav:
-                arr = arr[-120:]
+            if not full_nav and max_nav_days:
+                arr = arr[-max_nav_days:]
             tz_bj = timezone(timedelta(hours=8))
             for item in arr:
                 if not isinstance(item, dict) or item.get("x") is None or item.get("y") is None:
@@ -382,9 +408,107 @@ def fetch_pingzhong_extra(code, full_nav=False):
                     nav_map[d_str] = round(y_val, 4)
                 except Exception:
                     continue
+        except Exception:
+            pass
+    return ret_1y, scale_yi, nav_map, scale_points
+
+
+def fetch_pingzhong_history(code, full_nav=False, max_nav_days=FUND_HISTORY_DAYS):
+    url = f"https://fund.eastmoney.com/pingzhongdata/{code}.js"
+    try:
+        res = requests.get(url, headers=HEADERS, timeout=8)
+        return parse_pingzhong_payload(res.text, full_nav=full_nav, max_nav_days=max_nav_days)
     except Exception:
-        pass
+        return None, None, {}, []
+
+
+def fetch_pingzhong_extra(code, full_nav=False):
+    ret_1y, scale_yi, nav_map, _ = fetch_pingzhong_history(code, full_nav=full_nav)
     return ret_1y, scale_yi, nav_map
+
+
+def update_fund_history_entry(
+    prev_entry,
+    nav_map,
+    scale_points,
+    today_str,
+    max_quota,
+    status,
+    latest_nav_date="",
+    latest_nav=None,
+    max_days=FUND_HISTORY_DAYS,
+):
+    prev = prev_entry if isinstance(prev_entry, dict) else {}
+    merged_nav = {}
+    prev_dates = prev.get("dates") or []
+    prev_navs = prev.get("navs") or []
+    for d, v in zip(prev_dates, prev_navs):
+        if isinstance(d, str) and d and v is not None:
+            try:
+                fv = float(v)
+                if math.isfinite(fv):
+                    merged_nav[d[:10]] = round(fv, 4)
+            except Exception:
+                continue
+    for d, v in (nav_map or {}).items():
+        if isinstance(d, str) and d and v is not None:
+            try:
+                fv = float(v)
+                if math.isfinite(fv):
+                    merged_nav[d[:10]] = round(fv, 4)
+            except Exception:
+                continue
+    if latest_nav_date and re.match(r"^\d{4}-\d{2}-\d{2}$", str(latest_nav_date)[:10]) and latest_nav is not None:
+        try:
+            fv = float(latest_nav)
+            if math.isfinite(fv) and fv > 0:
+                merged_nav[str(latest_nav_date)[:10]] = round(fv, 4)
+        except Exception:
+            pass
+
+    sorted_dates = sorted(merged_nav.keys())
+    if max_days and len(sorted_dates) > max_days:
+        sorted_dates = sorted_dates[-max_days:]
+
+    merged_scales = {}
+    for pair in (prev.get("scales") or []):
+        if isinstance(pair, (list, tuple)) and len(pair) >= 2 and pair[0] and pair[1] is not None:
+            try:
+                sv = float(pair[1])
+                if math.isfinite(sv):
+                    merged_scales[str(pair[0])[:10]] = round(sv, 2)
+            except Exception:
+                continue
+    for pair in (scale_points or []):
+        if isinstance(pair, (list, tuple)) and len(pair) >= 2 and pair[0] and pair[1] is not None:
+            try:
+                sv = float(pair[1])
+                if math.isfinite(sv):
+                    merged_scales[str(pair[0])[:10]] = round(sv, 2)
+            except Exception:
+                continue
+    scale_list = [[d, merged_scales[d]] for d in sorted(merged_scales.keys())][-16:]
+
+    merged_quotas = {}
+    for row in (prev.get("quotas") or []):
+        if isinstance(row, (list, tuple)) and len(row) >= 3 and row[0]:
+            try:
+                merged_quotas[str(row[0])[:10]] = [str(row[0])[:10], int(row[1]), str(row[2])]
+            except Exception:
+                continue
+    if today_str and re.match(r"^\d{4}-\d{2}-\d{2}$", str(today_str)[:10]):
+        d_key = str(today_str)[:10]
+        merged_quotas[d_key] = [d_key, int(max_quota), str(status)]
+    quota_list = [merged_quotas[d] for d in sorted(merged_quotas.keys())]
+    if max_days and len(quota_list) > max_days:
+        quota_list = quota_list[-max_days:]
+
+    return {
+        "dates": sorted_dates,
+        "navs": [merged_nav[d] for d in sorted_dates],
+        "scales": scale_list,
+        "quotas": quota_list,
+    }
 
 
 def fetch_fund_fees(code):
@@ -693,6 +817,9 @@ def main():
     normal_limits = fees_cache.get("__normal_limits__", {})
     direct_overrides = load_json(OVERRIDE_FILE, {})
     agency_overrides = load_json(AGENCY_OVERRIDE_FILE, {})
+    prev_fund_history = load_json(FUND_HISTORY_FILE, {})
+    if not isinstance(prev_fund_history, dict):
+        prev_fund_history = {}
 
     purchase_df = fetch_with_retry(ak.fund_purchase_em)
     if purchase_df is None or purchase_df.empty:
@@ -744,6 +871,7 @@ def main():
     nasdaq_list, sp500_list = [], []
     new_limits = {}
     changes = []
+    fund_history = {}
 
     for _, row in filtered.iterrows():
         code = row["基金代码"]
@@ -901,12 +1029,29 @@ def main():
         y1_val = safe_float(row.get("近1年"), 2)
         daily_chg = safe_float(row.get("日增长率"), 2) if "日增长率" in row else None
         scale_val = fee_info.get("scale")
-        if y1_val is None or scale_val is None:
-            fb_1y, fb_scale, _ = fetch_pingzhong_extra(code)
-            if y1_val is None:
-                y1_val = fb_1y
-            if scale_val is None:
-                scale_val = fb_scale
+        pz_1y, pz_scale, pz_nav_map, pz_scale_pts = fetch_pingzhong_history(code, max_nav_days=FUND_HISTORY_DAYS)
+        if y1_val is None:
+            y1_val = pz_1y
+        if scale_val is None:
+            scale_val = pz_scale
+
+        norm_a = agency_num if isinstance(agency_num, (int, float)) and agency_num > 0 else 0
+        norm_d = direct_num if isinstance(direct_num, (int, float)) and direct_num > 0 else 0
+        max_quota_val = int(max(norm_a, norm_d))
+        quota_status = "open" if max_quota_val > 0 else "stop"
+        latest_nav_val = safe_float(row.get("单位净值"), 4)
+        nav_date_str = str(row["日期"]) if pd.notna(row["日期"]) else ""
+        fund_history[code] = update_fund_history_entry(
+            prev_fund_history.get(code),
+            pz_nav_map,
+            pz_scale_pts,
+            today_bj_str,
+            max_quota_val,
+            quota_status,
+            latest_nav_date=nav_date_str,
+            latest_nav=latest_nav_val,
+            max_days=FUND_HISTORY_DAYS,
+        )
 
         mgmt_fee = fee_info.get("mgmt_fee", 0.0)
         custody_fee = fee_info.get("custody_fee", 0.0)
@@ -952,6 +1097,7 @@ def main():
     write_json_atomic(CACHE_FILE, fees_cache, compact=False)
 
     write_json_atomic(ETF_HISTORY_FILE, etf_history, compact=True)
+    write_json_atomic(FUND_HISTORY_FILE, fund_history, compact=True)
 
     output = {
         "updated_at": now_bj.strftime("%Y-%m-%d %H:%M:%S"),

@@ -217,6 +217,8 @@
     .idx-p .v { font-size: 13.5px; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
 
     /* 复盘与红绿灯 */
+    .recap-section + .recap-section { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
+    .recap-sec-label { font-size: 12px; font-weight: 600; color: var(--text-3); letter-spacing: 0.02em; margin-bottom: 6px; }
     .recap-headline { font-size: 15.5px; font-weight: 600; margin-bottom: 10px; }
     .recap-body p { font-size: 13.5px; color: var(--text-2); line-height: 1.72; margin-bottom: 9px; }
     .recap-body p:last-child { margin-bottom: 0; }
@@ -457,6 +459,7 @@
       vertical-align: 1px;
     }
     .note-btn:hover { color: var(--text-3); opacity: 1; }
+    .tip-btn { padding: 2px 3px; margin: -2px -1px -2px 3px; }
     .note-popover {
       position: fixed;
       z-index: 230;
@@ -1179,7 +1182,7 @@
         <!-- 1. 四大核心仪表盘：VIX / CNN恐慌贪婪 / 标普PE / 纳指PE -->
         <div class="grid-4">
           <div class="card hoverable gauge-card">
-            <div class="gauge-top"><span>VIX 恐慌指数</span><span id="vixBadge" class="tag tag-warn">--</span></div>
+            <div class="gauge-top"><span>VIX 恐慌指数<button class="note-btn tip-btn" type="button" data-note-title="VIX 恐慌指数" data-note-text="反映市场对标普 500 未来 30 天波动率的预期，是美股核心情绪温度计。高于 25 说明避险情绪升温、波动加剧；低于 15 则表示市场偏乐观平静。" aria-label="查看 VIX 恐慌指数解读">ⓘ</button></span><span id="vixBadge" class="tag tag-warn">--</span></div>
             <div class="gauge-main"><span id="vixVal" class="gauge-val">--</span><span id="vixChg" style="font-size:12px;">--</span></div>
             <div class="gauge-bar-track"><div id="vixThumb" class="gauge-thumb" style="left:50%"></div></div>
             <div class="gauge-scale"><span>0</span><span>25</span><span>50+</span></div>
@@ -1187,7 +1190,7 @@
           </div>
 
           <div class="card hoverable gauge-card">
-            <div class="gauge-top"><span>CNN 恐慌贪婪指数</span><span id="fgBadge" class="tag tag-ok">--</span></div>
+            <div class="gauge-top"><span>CNN 恐慌贪婪指数<button class="note-btn tip-btn" type="button" data-note-title="CNN 恐慌贪婪指数" data-note-text="衡量美股投资者整体情绪（0 为极度恐慌、100 为极度贪婪）。低于 35 往往对应情绪悲观、分批布局性价比较高；高于 65 则提示市场偏热，追高需谨慎。" aria-label="查看 CNN 恐慌贪婪指数解读">ⓘ</button></span><span id="fgBadge" class="tag tag-ok">--</span></div>
             <div class="gauge-main"><span id="fgVal" class="gauge-val">--</span><span id="fgSub" style="font-size:12px;color:var(--text-3);">--</span></div>
             <div class="gauge-bar-track"><div id="fgThumb" class="gauge-thumb" style="left:50%"></div></div>
             <div class="gauge-scale"><span>0 恐慌</span><span>50</span><span>100 贪婪</span></div>
@@ -1195,7 +1198,7 @@
           </div>
 
           <div class="card hoverable gauge-card">
-            <div class="gauge-top"><span>标普 500 Trailing PE</span><span id="spxPeBadge" class="tag tag-warn">--</span></div>
+            <div class="gauge-top"><span>标普 500 Trailing PE<button class="note-btn tip-btn" type="button" data-note-title="标普 500 Trailing PE" data-note-text="标普 500 过去 12 个月滚动市盈率（SPY 口径），用于判断美股整体估值高低。可结合历史分位观察：低于 30% 偏低估，高于 70% 偏高、需控制追高节奏。" aria-label="查看标普 500 Trailing PE 解读">ⓘ</button></span><span id="spxPeBadge" class="tag tag-warn">--</span></div>
             <div class="gauge-main"><span id="spxPeVal" class="gauge-val">--</span><span id="spxPePct" style="font-size:12px;color:var(--text-3);">--</span></div>
             <div class="gauge-bar-track"><div id="spxPeThumb" class="gauge-thumb" style="left:70%"></div></div>
             <div class="gauge-scale"><span>10x</span><span>20x</span><span>30x+</span></div>
@@ -1203,7 +1206,7 @@
           </div>
 
           <div class="card hoverable gauge-card">
-            <div class="gauge-top"><span>纳指 100 TTM PE</span><span id="ndxPeBadge" class="tag tag-warn">QQQ 口径</span></div>
+            <div class="gauge-top"><span>纳指 100 TTM PE<button class="note-btn tip-btn" type="button" data-note-title="纳指 100 TTM PE" data-note-text="纳斯达克 100 过去 12 个月滚动市盈率（QQQ 口径），代表大型科技股整体估值水平。科技成长板块估值中枢高于标普 500，需结合美债收益率与自身历史区间参考。" aria-label="查看纳指 100 TTM PE 解读">ⓘ</button></span><span id="ndxPeBadge" class="tag tag-warn">QQQ 口径</span></div>
             <div class="gauge-main"><span id="ndxPeVal" class="gauge-val">--</span><span style="font-size:12px;color:var(--text-3);">10Y美债 <strong id="tnxMini">--</strong></span></div>
             <div class="gauge-bar-track"><div id="ndxPeThumb" class="gauge-thumb" style="left:65%"></div></div>
             <div class="gauge-scale"><span>15x</span><span>28x</span><span>45x+</span></div>
@@ -1270,15 +1273,23 @@
           </section>
         </div>
 
-        <!-- 4. 纳指收盘解读 + 红绿灯情绪表 -->
+        <!-- 4. 收盘解读（标普 + 纳指） + 红绿灯情绪表 -->
         <div class="bento-two">
           <section class="card card-pad">
             <div class="card-head">
-              <div class="card-title">纳指收盘解读</div>
+              <div class="card-title">收盘解读</div>
               <span id="recapSource" class="card-sub">--</span>
             </div>
-            <div id="recapHeadline" class="recap-headline"></div>
-            <div id="recapBody" class="recap-body"></div>
+            <div id="recapSpxSection" class="recap-section">
+              <div class="recap-sec-label">标普 500</div>
+              <div id="recapSpxHeadline" class="recap-headline"></div>
+              <div id="recapSpxBody" class="recap-body"></div>
+            </div>
+            <div id="recapNdxSection" class="recap-section">
+              <div class="recap-sec-label">纳斯达克 100</div>
+              <div id="recapHeadline" class="recap-headline"></div>
+              <div id="recapBody" class="recap-body"></div>
+            </div>
             <div id="mag7Row" class="mag7-grid"></div>
           </section>
 
@@ -2117,6 +2128,7 @@
       activeDd: "ndx", activeDdRange: "252d", activeCmpRange: "90d", activeHomeEtfRange: "90", activeEtfPremRange: "90", activeHold: "ndx", activeFx: "ndx", activeYr: "both", activePeRange: 10,
       loaded: false, fundsLoaded: false, marketLoaded: false,
       etfFullHistory: null, etfFullHistoryPromise: null,
+      fundHistory: null, fundHistoryPromise: null,
       prefetchedFunds: null, prefetchedMarket: null,
       favs: loadSavedFavs(),
       compare: [],
@@ -3774,19 +3786,52 @@
       noticeHoverCard.setAttribute("aria-hidden", "true");
     }
 
-    // ===== 备注气泡：表格里只留短标签，长备注点 ⓘ 弹出查看 =====
+    // ===== 备注气泡与市场情绪小 tip：点按弹出/再点关闭（手机），悬停显示（电脑） =====
+    const SENTIMENT_TIPS = {
+      "CNN 恐慌与贪婪指数": "衡量美股投资者整体情绪（0 为极度恐慌、100 为极度贪婪）。低于 35 往往对应情绪悲观、分批布局性价比较高；高于 65 则提示市场偏热，追高需谨慎。",
+      "纳指波动率 (VXN)": "反映市场对纳斯达克 100 未来 30 天波动幅度的预期，俗称纳指恐慌指数。数值高于 25 说明短期避险情绪升温、易出现错杀机会；低于 16 表示市场偏平静。",
+      "纳指100 年线乖离率": "衡量纳指 100 当前点位偏离 200 日均线（年线）的幅度。低于 0% 说明指数跌破年线、处于偏弱低位区；高于 12% 说明短期涨幅偏大，需注意均值回归风险。",
+      "纳指100 强弱指标 (RSI14)": "通过近 14 个交易日涨跌幅对比衡量短期买卖动能（0 至 100）。低于 35 偏超卖、短线承压但易酝酿反弹；高于 70 偏超买，不宜盲目追涨。",
+      "年度动态回撤深度": "表示纳指 100 当前点位较近一年最高点已回落的幅度。回撤达到 -10% 及以上时左侧分批定投赔率更高；接近 0% 说明临近阶段新高，安全边际偏薄。"
+    };
     const escAttr = s => String(s ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const noteBtnHtml = (title, text) => text
       ? `<button class="note-btn" type="button" data-note-title="${escAttr(title)}" data-note-text="${escAttr(text)}" title="查看${title}">ⓘ</button>`
       : "";
+    const tipBtnHtml = (title, text) => text
+      ? `<button class="note-btn tip-btn" type="button" data-note-title="${escAttr(title)}" data-note-text="${escAttr(text)}" aria-label="查看${escAttr(title)}解读">ⓘ</button>`
+      : "";
     const notePopover = document.getElementById("notePopover");
+    let notePopoverAnchor = null;
+    let notePopoverMode = null;
+    let notePopoverHideTimer = null;
+    let lastTouchTs = 0;
+
+    function clearNotePopoverTimer() {
+      if (notePopoverHideTimer) {
+        clearTimeout(notePopoverHideTimer);
+        notePopoverHideTimer = null;
+      }
+    }
     function hideNotePopover() {
+      clearNotePopoverTimer();
+      notePopoverAnchor = null;
+      notePopoverMode = null;
       if (!notePopover) return;
       notePopover.classList.remove("show");
       notePopover.setAttribute("aria-hidden", "true");
     }
-    function showNotePopover(anchor, title, text) {
-      if (!notePopover || !anchor) return;
+    function scheduleHideHoverPopover() {
+      clearNotePopoverTimer();
+      notePopoverHideTimer = setTimeout(() => {
+        if (notePopoverMode === "hover") hideNotePopover();
+      }, 120);
+    }
+    function showNotePopover(anchor, title, text, mode = "click") {
+      if (!notePopover || !anchor || !text) return;
+      clearNotePopoverTimer();
+      notePopoverAnchor = anchor;
+      notePopoverMode = mode;
       notePopover.innerHTML = `<div class="np-head"><span></span><button class="np-close" type="button" aria-label="关闭">×</button></div><div class="np-body"></div>`;
       notePopover.querySelector(".np-head span").textContent = title;
       notePopover.querySelector(".np-body").textContent = text;
@@ -3801,14 +3846,47 @@
       notePopover.style.left = `${Math.round(left)}px`;
       notePopover.style.top = `${Math.round(top)}px`;
     }
+    document.addEventListener("touchstart", () => { lastTouchTs = Date.now(); }, { passive: true, capture: true });
+    document.addEventListener("pointerdown", (e) => {
+      if (e.pointerType === "touch") lastTouchTs = Date.now();
+    }, true);
     document.addEventListener("click", (e) => {
       const btn = e.target.closest && e.target.closest(".note-btn");
-      if (btn) { e.stopPropagation(); showNotePopover(btn, btn.dataset.noteTitle || "备注", btn.dataset.noteText || ""); return; }
+      if (btn) {
+        e.stopPropagation();
+        if (notePopover && notePopover.classList.contains("show") && notePopoverAnchor === btn && notePopoverMode === "click") {
+          hideNotePopover();
+          return;
+        }
+        showNotePopover(btn, btn.dataset.noteTitle || "备注", btn.dataset.noteText || "", "click");
+        return;
+      }
       if (e.target.closest && e.target.closest(".note-popover")) {
         if (e.target.closest(".np-close")) hideNotePopover();
         return;
       }
       hideNotePopover();
+    });
+    document.addEventListener("mouseover", (e) => {
+      if (Date.now() - lastTouchTs < 650) return;
+      const tipBtn = e.target.closest && e.target.closest(".tip-btn");
+      if (tipBtn) {
+        if (notePopoverMode === "click" && notePopoverAnchor === tipBtn) return;
+        showNotePopover(tipBtn, tipBtn.dataset.noteTitle || "指标解读", tipBtn.dataset.noteText || "", "hover");
+        return;
+      }
+      if (e.target.closest && e.target.closest(".note-popover") && notePopoverMode === "hover") {
+        clearNotePopoverTimer();
+      }
+    });
+    document.addEventListener("mouseout", (e) => {
+      if (notePopoverMode !== "hover") return;
+      const fromTip = e.target.closest && e.target.closest(".tip-btn");
+      const fromPop = e.target.closest && e.target.closest(".note-popover");
+      if (!fromTip && !fromPop) return;
+      const to = e.relatedTarget;
+      if (to && to.closest && (to.closest(".tip-btn") || to.closest(".note-popover"))) return;
+      scheduleHideHoverPopover();
     });
     document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideNotePopover(); });
     window.addEventListener("scroll", hideNotePopover, true);
@@ -4000,7 +4078,25 @@
     }));
 
     // ===== 2. 单只基金历史市值、最高申购额度、开关申购与规模走势图 =====
+    const FUND_TREND_MIN_DAYS = 90;
     let fcState = { item: null, sec: "nasdaq", nav: true, quota: false, status: false, scale: false, mainChart: null, scaleChart: null };
+
+    function ensureFundHistoryLoaded() {
+      if (state.fundHistory !== null) return Promise.resolve(state.fundHistory);
+      if (!state.fundHistoryPromise) {
+        state.fundHistoryPromise = fetchJsonWithRetry("./data/fund_history.json", { cache: "no-cache" }, { retries: 1, timeoutMs: 12000 })
+          .then((data) => {
+            state.fundHistory = (data && typeof data === "object") ? data : {};
+            return state.fundHistory;
+          })
+          .catch(() => {
+            state.fundHistory = {};
+            state.fundHistoryPromise = null;
+            return state.fundHistory;
+          });
+      }
+      return state.fundHistoryPromise;
+    }
 
     function getMaxQuotaNum(item) {
       const a = Number(item.agency_limit_num);
@@ -4030,10 +4126,73 @@
       };
     }
 
-    function buildFundSeries(item) {
+    function buildQuotaAndScaleArrays(dates, item, hist) {
+      const curMax = getMaxQuotaNum(item);
+      const capNum = (v) => (v >= 999999999 ? 100000 : Math.max(0, Number(v) || 0));
+      const capDisplay = capNum(curMax);
+      const curStatus = curMax > 0 ? "open" : "stop";
+
+      let quotas;
+      let statuses;
+      const qRows = hist && Array.isArray(hist.quotas) ? hist.quotas.filter(r => Array.isArray(r) && r.length >= 3) : [];
+      if (qRows.length) {
+        const sortedQ = [...qRows].sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+        quotas = [];
+        statuses = [];
+        let qi = 0;
+        for (let i = 0; i < dates.length; i++) {
+          const dt = String(dates[i] || "");
+          while (qi + 1 < sortedQ.length && String(sortedQ[qi + 1][0]) <= dt) qi++;
+          const row = String(sortedQ[qi][0]) <= dt ? sortedQ[qi] : sortedQ[0];
+          const qVal = capNum(row[1]);
+          quotas.push(qVal);
+          statuses.push(row[2] || (qVal > 0 ? "open" : "stop"));
+        }
+      } else {
+        const noticeDate = item.notice_date ? String(item.notice_date).slice(0, 10) : "";
+        const foundIdx = noticeDate ? dates.findIndex(d => String(d) >= noticeDate) : -1;
+        const changeIdx = foundIdx === -1 ? Math.max(1, dates.length - 1) : Math.max(1, foundIdx);
+        const prevCap = capDisplay === 0 ? 1000 : (capDisplay <= 100 ? capDisplay * 5 : capDisplay);
+        quotas = dates.map((_, idx) => (idx < changeIdx ? prevCap : capDisplay));
+        statuses = quotas.map(q => (q > 0 ? "open" : "stop"));
+        if (!noticeDate) statuses = dates.map(() => curStatus);
+      }
+
+      const parsedScale = parseFloat(String(item.scale ?? "").replace(/[^0-9.]/g, ""));
+      const curScale = !isNaN(parsedScale) && parsedScale > 0 ? parsedScale : 10;
+      const sRows = hist && Array.isArray(hist.scales) ? hist.scales.filter(r => Array.isArray(r) && r.length >= 2) : [];
+      let scales;
+      if (sRows.length) {
+        const sortedS = [...sRows].sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+        scales = [];
+        let si = 0;
+        for (let i = 0; i < dates.length; i++) {
+          const dt = String(dates[i] || "");
+          while (si + 1 < sortedS.length && String(sortedS[si + 1][0]) <= dt) si++;
+          const row = String(sortedS[si][0]) <= dt ? sortedS[si] : sortedS[0];
+          const sv = Number(row[1]);
+          scales.push(Number.isFinite(sv) && sv > 0 ? Number(sv.toFixed(2)) : curScale);
+        }
+      } else {
+        const rng = seededRand(`${item.code || "000000"}:scale`);
+        const denom = Math.max(1, dates.length - 1);
+        scales = dates.map((_, idx) => {
+          if (idx === dates.length - 1) return Number(curScale.toFixed(2));
+          const frac = idx / denom;
+          const base = curScale * (0.90 + 0.10 * frac);
+          const jitter = (rng() - 0.5) * curScale * 0.025;
+          return Number(Math.max(0.1, base + jitter).toFixed(2));
+        });
+      }
+
+      return { quotas, statuses, scales };
+    }
+
+    function buildFundSeries(item, sec) {
       if (Array.isArray(item.nav_history) && item.nav_history.length >= 2) {
         return {
           isReal: true,
+          sourceType: "real",
           dates: item.nav_history.map(p => p.date),
           navs: item.nav_history.map(p => p.value),
           quotas: item.nav_history.map(p => p.max_quota ?? getMaxQuotaNum(item)),
@@ -4044,53 +4203,63 @@
         };
       }
 
+      const histEntry = state.fundHistory && item && item.code ? state.fundHistory[item.code] : null;
+      if (histEntry && Array.isArray(histEntry.dates) && Array.isArray(histEntry.navs) && histEntry.dates.length >= 2 && histEntry.dates.length === histEntry.navs.length) {
+        const dates = histEntry.dates.slice();
+        const navs = histEntry.navs.map(v => Number(v));
+        const extra = buildQuotaAndScaleArrays(dates, item, histEntry);
+        return { isReal: true, sourceType: "real", dates, navs, ...extra };
+      }
+
+      const views = state.market && state.market.compare_views;
+      const benchKey = sec === "sp500" ? "spx" : "ndx";
+      const srcView = (views && views["365d"] && Array.isArray(views["365d"].dates) && views["365d"].dates.length >= FUND_TREND_MIN_DAYS)
+        ? views["365d"]
+        : (views && views["90d"] && Array.isArray(views["90d"].dates) && views["90d"].dates.length >= 2 ? views["90d"] : null);
+      if (srcView && Array.isArray(srcView[benchKey]) && srcView[benchKey].length === srcView.dates.length) {
+        const takeN = Math.min(FUND_TREND_MIN_DAYS, srcView.dates.length);
+        const dates = srcView.dates.slice(-takeN);
+        const rawPct = srcView[benchKey].slice(-takeN);
+        const baseFactor = 1 + (Number(rawPct[0]) || 0) / 100;
+        const safeBase = baseFactor > 0 ? baseFactor : 1;
+        const navs = rawPct.map(p => Number(((1 + (Number(p) || 0) / 100) / safeBase).toFixed(4)));
+        const extra = buildQuotaAndScaleArrays(dates, item, null);
+        return { isReal: false, sourceType: "benchmark", dates, navs, ...extra };
+      }
+
       const rng = seededRand(item.code || "000000");
       const now = new Date();
       const dates = [];
-      for (let i = 11; i >= 0; i--) {
-        const d = new Date(now.getFullYear(), now.getMonth() - i, 15);
-        dates.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`);
+      for (let i = FUND_TREND_MIN_DAYS - 1; i >= 0; i--) {
+        const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+        dates.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`);
       }
       const ret1y = typeof item.return_1y === "number" ? item.return_1y : 8;
       const startVal = 1.0;
-      const endVal = Math.max(0.5, 1 + ret1y / 100);
+      const endVal = Math.max(0.5, 1 + (ret1y * (FUND_TREND_MIN_DAYS / 365)) / 100);
+      let drift = 0;
       const navs = dates.map((_, idx) => {
         if (idx === 0) return Number(startVal.toFixed(4));
         if (idx === dates.length - 1) return Number(endVal.toFixed(4));
         const frac = idx / (dates.length - 1);
         const trend = startVal + (endVal - startVal) * frac;
-        const noise = (rng() - 0.5) * 0.08;
-        return Number(Math.max(0.4, trend + noise).toFixed(4));
+        drift = drift * 0.85 + (rng() - 0.5) * 0.018;
+        return Number(Math.max(0.4, trend + drift).toFixed(4));
       });
-
-      const curMax = getMaxQuotaNum(item);
-      const capDisplay = curMax >= 999999999 ? 100000 : curMax;
-      const noticeYm = item.notice_date ? String(item.notice_date).slice(0, 7) : dates[dates.length - 3];
-      const foundIdx = dates.findIndex(m => m >= noticeYm);
-      const changeIdx = foundIdx === -1 ? dates.length - 1 : Math.max(2, foundIdx);
-      const prevCap = capDisplay === 0 ? 1000 : (capDisplay <= 100 ? capDisplay * 5 : capDisplay);
-      const quotas = dates.map((_, idx) => (idx < changeIdx ? prevCap : capDisplay));
-      const statuses = quotas.map(q => (q > 0 ? "open" : "stop"));
-
-      const parsedScale = parseFloat(String(item.scale ?? "").replace(/[^0-9.]/g, ""));
-      const curScale = !isNaN(parsedScale) && parsedScale > 0 ? parsedScale : 10;
-      const scales = dates.map((_, idx) => {
-        const frac = idx / (dates.length - 1);
-        const base = curScale * (0.82 + 0.18 * frac);
-        const jitter = (rng() - 0.45) * curScale * 0.06;
-        return Number(Math.max(0.1, idx === dates.length - 1 ? curScale : base + jitter).toFixed(2));
-      });
-
-      return { isReal: false, dates, navs, quotas, statuses, scales };
+      const extra = buildQuotaAndScaleArrays(dates, item, null);
+      return { isReal: false, sourceType: "estimate", dates, navs, ...extra };
     }
 
     function renderFundChartModal() {
       const item = fcState.item;
       if (!item) return;
-      const series = buildFundSeries(item);
-      document.getElementById("fcDataHint").textContent = series.isReal
-        ? "数据来源：历史实测快照"
-        : "基于当前近1年收益、规模与最新公告推演（接入历史快照后自动切换实测数据）";
+      const series = buildFundSeries(item, fcState.sec);
+      const pts = series.dates.length;
+      document.getElementById("fcDataHint").textContent = series.sourceType === "real"
+        ? `数据来源：近 ${pts} 个交易日真实净值快照`
+        : (series.sourceType === "benchmark"
+          ? `基于跟踪标的近 ${pts} 个交易日真实走势与最新公告推演（基金实测净值就绪后自动切换）`
+          : `基于近 ${pts} 日收益、规模与最新公告推演`);
 
       const isDark = document.documentElement.getAttribute("data-theme") === "dark";
       const gridColor = isDark ? "rgba(255,255,255,0.08)" : "rgba(15,23,42,0.07)";
@@ -4236,6 +4405,20 @@
       });
       document.getElementById("fundChartModal").classList.remove("hidden");
       setTimeout(renderFundChartModal, 30);
+      ensureFundHistoryLoaded().then((histMap) => {
+        const modal = document.getElementById("fundChartModal");
+        if (histMap && histMap[item.code] && modal && !modal.classList.contains("hidden") && fcState.item && fcState.item.code === item.code) {
+          renderFundChartModal();
+        }
+      });
+      if (!state.marketLoaded) {
+        ensureMarketLoaded().then(() => {
+          const modal = document.getElementById("fundChartModal");
+          if (modal && !modal.classList.contains("hidden") && fcState.item && fcState.item.code === item.code) {
+            renderFundChartModal();
+          }
+        });
+      }
     }
 
     document.querySelectorAll("[data-fc-metric]").forEach(btn => {
@@ -4857,6 +5040,72 @@
       }
     }
 
+    function buildSpxCommentaryFallback(m) {
+      const summary = (m && m.summary) || {};
+      const spx = summary.spx || {};
+      const ndx = summary.ndx || {};
+      const tnx = summary.tnx || {};
+      const mag7 = Array.isArray(m && m.mag7) ? m.mag7 : [];
+      const sentiment = (m && m.sentiment) || {};
+      const spxDdObj = (m && m.drawdown && m.drawdown.spx) || {};
+
+      const spxChg = spx.chg_pct != null ? Number(spx.chg_pct) : 0;
+      const ndxChg = ndx.chg_pct != null ? Number(ndx.chg_pct) : 0;
+      const spxClose = spx.close != null ? Number(spx.close) : 0;
+      const tnxClose = tnx.close != null ? Number(tnx.close) : 0;
+      const tnxBp = tnx.chg_bp != null ? Number(tnx.chg_bp) : 0;
+      const spxDd = spxDdObj.current_dd != null ? Number(spxDdObj.current_dd) : 0;
+      const dirWord = spxChg >= 0 ? "收涨" : "收跌";
+      const fmtSign = v => `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`;
+
+      let magDesc = "";
+      if (mag7.length) {
+        const sorted = [...mag7].sort((a, b) => (Number(b.chg_pct) || 0) - (Number(a.chg_pct) || 0));
+        const leader = sorted[0];
+        const laggard = sorted[sorted.length - 1];
+        magDesc = `权重龙头方面，${leader.name}(${leader.symbol}) 领涨 ${fmtSign(Number(leader.chg_pct) || 0)}，${laggard.name}(${laggard.symbol}) 表现相对偏弱（${fmtSign(Number(laggard.chg_pct) || 0)}）。`;
+      }
+
+      const rateDesc = tnxBp <= 0
+        ? `10年期美债收益率回落 ${Math.abs(tnxBp).toFixed(1)} bp 至 ${tnxClose.toFixed(2)}%，对美股大盘估值形成支撑`
+        : `10年期美债收益率上行 ${Math.abs(tnxBp).toFixed(1)} bp 至 ${tnxClose.toFixed(2)}%，对大盘整体估值构成一定压制`;
+
+      let posDesc;
+      if (spxDd <= -10) {
+        posDesc = `当前标普500较近一年高点回撤 ${spxDd.toFixed(2)}%，已进入中深度回调区域，左侧分批布局赔率较高。`;
+      } else if (spxDd <= -3) {
+        posDesc = `当前标普500较近一年高点回撤 ${spxDd.toFixed(2)}%，处于常规震荡消化区间，适合保持既有定投节奏。`;
+      } else {
+        posDesc = `当前标普500距离近一年高点仅差 ${Math.abs(spxDd).toFixed(2)}%，趋势强劲但短期安全边际偏薄，追高需控制单笔仓位。`;
+      }
+
+      let biasDesc = "指数200日均线数据暂缺。";
+      if (summary.spx_ma200 && Number(summary.spx_ma200) > 0 && spx.close != null) {
+        const bias = (spxClose - Number(summary.spx_ma200)) / Number(summary.spx_ma200) * 100;
+        biasDesc = `指数现价较200日均线乖离率为 ${fmtSign(bias)}。`;
+      } else if (summary.pe && summary.pe.spx != null) {
+        const pctTxt = summary.pe.spx_pct != null ? `（历史约 ${summary.pe.spx_pct}% 分位）` : "";
+        biasDesc = `当前标普500 Trailing PE 为 ${summary.pe.spx}x${pctTxt}。`;
+      }
+
+      const lightMap = {
+        green: "综合情绪亮起绿灯，市场恐慌情绪升温，可重点关注下方高额度、低费率基金适度增加定投额。",
+        yellow: "综合情绪维持黄灯中性状态，建议按原计划纪律定投，无需情绪化操作。",
+        red: "综合情绪亮起红灯，市场偏热或乖离偏大，建议维持基础定投或暂停额外加仓。"
+      };
+      const overallLight = sentiment.overall_light || "yellow";
+
+      return {
+        source: "rule",
+        headline: `标普500${dirWord} ${Math.abs(spxChg).toFixed(2)}%，报 ${spxClose.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} 点`,
+        paragraphs: [
+          `行情概览：隔夜标普500指数${dirWord} ${Math.abs(spxChg).toFixed(2)}%（纳指100变动 ${fmtSign(ndxChg)}）。${magDesc}宏观层面，${rateDesc}。`,
+          `技术与水位：${biasDesc}${posDesc}`,
+          `定投参考：${lightMap[overallLight] || lightMap.yellow}`
+        ]
+      };
+    }
+
     async function initMarket() {
       const mDateEl = document.getElementById("marketDate");
       try {
@@ -4871,10 +5120,13 @@
         const summary = m.summary || {};
         const sentiment = m.sentiment || {};
         const commentary = m.commentary || {};
+        const spxCommentary = (m.commentary_spx && Array.isArray(m.commentary_spx.paragraphs) && m.commentary_spx.paragraphs.length)
+          ? m.commentary_spx
+          : buildSpxCommentaryFallback(m);
         const mag7 = Array.isArray(m.mag7) ? m.mag7 : [];
         const trade_date = m.trade_date || "--";
         mDateEl.textContent = `美股交易日：${trade_date}`;
-        document.getElementById("recapSource").textContent = commentary.source === "ai" ? "AI 复盘" : "自动复盘";
+        document.getElementById("recapSource").textContent = (commentary.source === "ai" || spxCommentary.source === "ai") ? "AI 复盘" : "自动复盘";
 
         // 4大仪表盘
         const vix = summary.vix || {};
@@ -4938,7 +5190,9 @@
         document.getElementById("spx1m").innerHTML = fmtSigned(spx.ret_1m);
         document.getElementById("spx15d").innerHTML = fmtSigned(spx.ret_15d);
 
-        // 复盘与红绿灯
+        // 复盘与红绿灯（先标普、后纳指）
+        document.getElementById("recapSpxHeadline").textContent = spxCommentary.headline || "";
+        document.getElementById("recapSpxBody").innerHTML = (Array.isArray(spxCommentary.paragraphs) ? spxCommentary.paragraphs : []).map(p => `<p>${p}</p>`).join("");
         document.getElementById("recapHeadline").textContent = commentary.headline || "";
         document.getElementById("recapBody").innerHTML = (Array.isArray(commentary.paragraphs) ? commentary.paragraphs : []).map(p => `<p>${p}</p>`).join("");
         document.getElementById("mag7Row").innerHTML = mag7.map(mItem => `<span class="mag7-chip">${mItem.name || mItem.symbol || "--"} ${fmtSigned(mItem.chg_pct)}</span>`).join("");
@@ -4946,12 +5200,16 @@
         const lightKey = sentiment.overall_light || "yellow";
         banner.className = `light-banner ${lightKey}`;
         banner.innerHTML = `<span class="dot ${lightKey}"></span><span>${sentiment.overall_label || "数据加载完成"}</span>`;
-        document.getElementById("sentimentList").innerHTML = (Array.isArray(sentiment.indicators) ? sentiment.indicators : []).map(ind => `
+        document.getElementById("sentimentList").innerHTML = (Array.isArray(sentiment.indicators) ? sentiment.indicators : []).map(ind => {
+          const indName = ind.name || "--";
+          const indTip = ind.tip || SENTIMENT_TIPS[indName] || ind.detail || "";
+          return `
           <div class="sentiment-row">
-            <div><div class="s-name">${ind.name || "--"}</div><div class="s-desc" title="${ind.rule || ""}">${ind.detail || ""}</div></div>
+            <div><div class="s-name">${indName}${tipBtnHtml(indName, indTip)}</div><div class="s-desc" title="${escAttr(ind.rule || "")}">${ind.detail || ""}</div></div>
             <div class="s-right"><span class="s-val">${ind.value_text ?? "--"}</span><span class="s-badge"><span class="dot ${ind.light || "yellow"}"></span>${ind.status_text || "--"}</span></div>
           </div>
-        `).join("");
+        `;
+        }).join("");
 
         renderPeHighTable("spx");
         render15dChart();

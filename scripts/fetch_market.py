@@ -268,11 +268,11 @@ def eval_light(value, green_cond, red_cond):
     return "yellow", "中性观察"
 
 
-def make_indicator(name, value_text, rule, detail, value, green_cond, red_cond):
+def make_indicator(name, value_text, rule, detail, value, green_cond, red_cond, tip=""):
     light, status_text = eval_light(value, green_cond, red_cond)
     return {
         "name": name, "value_text": value_text, "rule": rule,
-        "detail": detail, "light": light, "status_text": status_text
+        "detail": detail, "tip": tip, "light": light, "status_text": status_text
     }
 
 
@@ -326,15 +326,66 @@ def generate_rule_commentary(summary, mag7_list, overall_light, ndx_dd, ma200_bi
     }
 
 
-def generate_ai_commentary(payload):
+def generate_spx_rule_commentary(summary, mag7_list, overall_light, spx_dd, spx_ma200_bias, tnx_chg_bp):
+    spx = summary.get("spx") or {}
+    ndx = summary.get("ndx") or {}
+    spx_chg = spx.get("chg_pct") if spx.get("chg_pct") is not None else 0.0
+    ndx_chg = ndx.get("chg_pct") if ndx.get("chg_pct") is not None else 0.0
+    spx_close = spx.get("close") if spx.get("close") is not None else 0.0
+    tnx_close = (summary.get("tnx") or {}).get("close")
+    tnx_close = tnx_close if tnx_close is not None else 0.0
+    tnx_bp = tnx_chg_bp if tnx_chg_bp is not None else 0.0
+    spx_dd_val = spx_dd if spx_dd is not None else 0.0
+    dir_word = "收涨" if spx_chg >= 0 else "收跌"
+
+    mag_desc = ""
+    if mag7_list:
+        mag_sorted = sorted(mag7_list, key=lambda x: x["chg_pct"], reverse=True)
+        leader, laggard = mag_sorted[0], mag_sorted[-1]
+        mag_desc = f"权重龙头方面，{leader['name']}({leader['symbol']}) 领涨 {leader['chg_pct']:+.2f}%，{laggard['name']}({laggard['symbol']}) 表现相对偏弱（{laggard['chg_pct']:+.2f}%）。"
+
+    rate_desc = (
+        f"10年期美债收益率回落 {abs(tnx_bp):.1f} bp 至 {tnx_close:.2f}%，对美股大盘估值形成支撑"
+        if tnx_bp <= 0
+        else f"10年期美债收益率上行 {abs(tnx_bp):.1f} bp 至 {tnx_close:.2f}%，对大盘整体估值构成一定压制"
+    )
+
+    if spx_dd_val <= -10:
+        pos_desc = f"当前标普500较近一年高点回撤 {spx_dd_val:.2f}%，已进入中深度回调区域，左侧分批布局赔率较高。"
+    elif spx_dd_val <= -3:
+        pos_desc = f"当前标普500较近一年高点回撤 {spx_dd_val:.2f}%，处于常规震荡消化区间，适合保持既有定投节奏。"
+    else:
+        pos_desc = f"当前标普500距离近一年高点仅差 {abs(spx_dd_val):.2f}%，趋势强劲但短期安全边际偏薄，追高需控制单笔仓位。"
+
+    bias_desc = f"指数现价较200日均线乖离率为 {spx_ma200_bias:+.2f}%。" if spx_ma200_bias is not None else "指数200日均线数据暂缺。"
+
+    light_map = {
+        "green": "综合情绪亮起绿灯，市场恐慌情绪升温，可重点关注下方高额度、低费率基金适度增加定投额。",
+        "yellow": "综合情绪维持黄灯中性状态，建议按原计划纪律定投，无需情绪化操作。",
+        "red": "综合情绪亮起红灯，市场偏热或乖离偏大，建议维持基础定投或暂停额外加仓。"
+    }
+
+    return {
+        "source": "rule",
+        "headline": f"标普500{dir_word} {abs(spx_chg):.2f}%，报 {spx_close:,.2f} 点",
+        "paragraphs": [
+            f"行情概览：隔夜标普500指数{dir_word} {abs(spx_chg):.2f}%（纳指100变动 {ndx_chg:+.2f}%）。{mag_desc}宏观层面，{rate_desc}。",
+            f"技术与水位：{bias_desc}{pos_desc}",
+            f"定投参考：{light_map.get(overall_light, light_map['yellow'])}"
+        ]
+    }
+
+
+def generate_ai_commentary(payload, target="ndx"):
     api_key = os.getenv("LLM_API_KEY", "").strip()
     if not api_key:
         return None
     base_url = os.getenv("LLM_BASE_URL", "https://api.deepseek.com/v1").rstrip("/")
     model = os.getenv("LLM_MODEL", "deepseek-chat")
+    target_name = "标普500" if target == "spx" else "纳斯达克100"
 
     prompt = (
-        "你是理性克制的指数基金投研助手。请根据以下最新美股收盘 JSON 数据，撰写今日纳斯达克100收盘解读。"
+        f"你是理性克制的指数基金投研助手。请根据以下最新美股收盘 JSON 数据，撰写今日{target_name}收盘解读。"
         "要求：输出严格 JSON，包含 headline（20字内标题）和 paragraphs（3段字符串数组：1.行情与权重股/美债驱动 2.技术面与回撤水位 3.定投节奏建议），"
         "语言简洁客观，不夸张、不荐股、不使用任何 Emoji。\n\n"
         f"数据：{json.dumps(payload, ensure_ascii=False)}"
@@ -420,6 +471,11 @@ def main():
     ma200 = round(ma200_raw, 2) if ma200_raw is not None and math.isfinite(ma200_raw) and ma200_raw > 0 else None
     ma60 = round(ma60_raw, 2) if ma60_raw is not None and math.isfinite(ma60_raw) and ma60_raw > 0 else None
     ma200_bias = round((ndx_stat["close"] - ma200) / ma200 * 100, 2) if (ma200 and ndx_stat["close"] is not None) else None
+    spx_ma200_raw = float(spx_s.rolling(200, min_periods=1).mean().iloc[-1]) if not spx_s.empty else None
+    spx_ma60_raw = float(spx_s.rolling(60, min_periods=1).mean().iloc[-1]) if not spx_s.empty else None
+    spx_ma200 = round(spx_ma200_raw, 2) if spx_ma200_raw is not None and math.isfinite(spx_ma200_raw) and spx_ma200_raw > 0 else None
+    spx_ma60 = round(spx_ma60_raw, 2) if spx_ma60_raw is not None and math.isfinite(spx_ma60_raw) and spx_ma60_raw > 0 else None
+    spx_ma200_bias = round((spx_stat["close"] - spx_ma200) / spx_ma200 * 100, 2) if (spx_ma200 and spx_stat["close"] is not None) else None
     rsi14 = calc_rsi(ndx_s, 14)
 
     ndx_dd_views = build_drawdown_views(ndx_s)
@@ -439,20 +495,25 @@ def main():
     indicators = [
         make_indicator("CNN 恐慌与贪婪指数", f"{fg_score}" if fg_score is not None else "暂缺",
                        "绿灯: <35 | 黄灯: 35-65 | 红灯: >65", f"当前情绪评级：{fg['rating'] or '未获取'}",
-                       fg_score, lambda v: v < 35, lambda v: v > 65),
+                       fg_score, lambda v: v < 35, lambda v: v > 65,
+                       tip="衡量美股投资者整体情绪（0 为极度恐慌、100 为极度贪婪）。低于 35 往往对应情绪悲观、分批布局性价比较高；高于 65 则提示市场偏热，追高需谨慎。"),
         make_indicator("纳指波动率 (VXN)", f"{vxn_val}" if vxn_val is not None else "暂缺",
                        "绿灯: >25 | 黄灯: 16-25 | 红灯: <16", "反映市场对纳指100未来30天波动的恐慌定价",
-                       vxn_val, lambda v: v > 25, lambda v: v < 16),
+                       vxn_val, lambda v: v > 25, lambda v: v < 16,
+                       tip="反映市场对纳斯达克 100 未来 30 天波动幅度的预期，俗称纳指恐慌指数。数值高于 25 说明短期避险情绪升温、易出现错杀机会；低于 16 表示市场偏平静。"),
         make_indicator("纳指100 年线乖离率", f"{ma200_bias:+.2f}%" if ma200_bias is not None else "暂缺",
                        "绿灯: <0% | 黄灯: 0%-12% | 红灯: >12%", ma_detail,
-                       ma200_bias, lambda v: v < 0, lambda v: v > 12),
+                       ma200_bias, lambda v: v < 0, lambda v: v > 12,
+                       tip="衡量纳指 100 当前点位偏离 200 日均线（年线）的幅度。低于 0% 说明指数跌破年线、处于偏弱低位区；高于 12% 说明短期涨幅偏大，需注意均值回归风险。"),
         make_indicator("纳指100 强弱指标 (RSI14)", f"{rsi14}" if rsi14 is not None else "暂缺",
                        "绿灯: <35 | 黄灯: 35-70 | 红灯: >70", "衡量短期超买与超卖动能",
-                       rsi14, lambda v: v < 35, lambda v: v > 70),
+                       rsi14, lambda v: v < 35, lambda v: v > 70,
+                       tip="通过近 14 个交易日涨跌幅对比衡量短期买卖动能（0 至 100）。低于 35 偏超卖、短线承压但易酝酿反弹；高于 70 偏超买，不宜盲目追涨。"),
         make_indicator("年度动态回撤深度", f"{ndx_dd_data['current_dd']:.2f}%",
                        "绿灯: <=-10% | 黄灯: -10%至-3% | 红灯: >-3%",
                        f"近一年峰值 {ndx_dd_data['peak_price']:,.2f}，最大回撤 {ndx_dd_data['max_dd']:.2f}%",
-                       ndx_dd_data["current_dd"], lambda v: v <= -10, lambda v: v > -3)
+                       ndx_dd_data["current_dd"], lambda v: v <= -10, lambda v: v > -3,
+                       tip="表示纳指 100 当前点位较近一年最高点已回落的幅度。回撤达到 -10% 及以上时左侧分批定投赔率更高；接近 0% 说明临近阶段新高，安全边际偏薄。")
     ]
 
     score_map = {"green": 1, "yellow": 0, "red": -1}
@@ -472,7 +533,9 @@ def main():
         "fear_greed": fg,
         "pe": {"spx": spx_pe, "spx_pct": spx_pe_pct, "ndx": ndx_pe},
         "ma200": ma200,
-        "ma60": ma60
+        "ma60": ma60,
+        "spx_ma200": spx_ma200,
+        "spx_ma60": spx_ma60
     }
 
     ai_payload = {
@@ -481,8 +544,18 @@ def main():
         "ndx_drawdown": ndx_dd_data["current_dd"],
         "overall_sentiment": overall_label
     }
-    commentary = generate_ai_commentary(ai_payload) or generate_rule_commentary(
+    commentary = generate_ai_commentary(ai_payload, target="ndx") or generate_rule_commentary(
         summary, mag7_list, overall_light, ndx_dd_data["current_dd"], ma200_bias, tnx_chg_bp
+    )
+    ai_payload_spx = {
+        "summary": summary,
+        "mag7": mag7_list,
+        "spx_drawdown": spx_dd_data["current_dd"],
+        "spx_ma200_bias": spx_ma200_bias,
+        "overall_sentiment": overall_label
+    }
+    commentary_spx = generate_ai_commentary(ai_payload_spx, target="spx") or generate_spx_rule_commentary(
+        summary, mag7_list, overall_light, spx_dd_data["current_dd"], spx_ma200_bias, tnx_chg_bp
     )
 
     now_utc = datetime.now(timezone.utc)
@@ -523,6 +596,7 @@ def main():
             "indicators": indicators
         },
         "commentary": commentary,
+        "commentary_spx": commentary_spx,
         "drawdown": {"ndx": ndx_dd_data, "spx": spx_dd_data},
         "drawdown_views": {"ndx": ndx_dd_views, "spx": spx_dd_views},
         "monthly_returns": build_monthly_returns(ndx_s, spx_s),
