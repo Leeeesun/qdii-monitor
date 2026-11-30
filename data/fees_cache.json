@@ -126,7 +126,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 1.65,
-    "cached_at": "2026-11-21"
+    "cached_at": "2026-11-30"
   },
   "014978": {
     "mgmt_fee": 0.6,
@@ -195,7 +195,7 @@
     "purchase_fee_orig": 1.2,
     "purchase_fee": 0.0,
     "scale": 67.32,
-    "cached_at": "2026-11-21"
+    "cached_at": "2026-11-30"
   },
   "016453": {
     "mgmt_fee": 0.5,
@@ -215,7 +215,7 @@
     "purchase_fee_orig": 1.0,
     "purchase_fee": 0.0,
     "scale": 19.89,
-    "cached_at": "2026-11-21"
+    "cached_at": "2026-11-30"
   },
   "016533": {
     "mgmt_fee": 0.5,
