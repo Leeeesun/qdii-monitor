@@ -4460,8 +4460,8 @@
         if (cfg.quick === "stop" && item.agency_limit_num !== 0) return false;
         if (cfg.quick === "lowfee" && (item.mgmt_custody_fee == null || Number(item.mgmt_custody_fee) > 0.8)) return false;
         if (cfg.quick === "buy1k") {
-          const okA = item.agency_limit_num >= 1000 || item.agency_limit_num === -1;
-          const okD = item.direct_limit_num >= 1000 || item.direct_limit_num === -1;
+          const okA = item.agency_limit_num >= 1000;
+          const okD = item.direct_limit_num >= 1000;
           if (!okA && !okD) return false;
         }
         if (cfg.quick === "fav" && !isRowFav(item)) return false;
@@ -4487,8 +4487,8 @@
       });
 
       document.getElementById(`${sec}Badge`).textContent = `${filtered.length} 只`;
-      const buy1kCnt = source.filter(x => (x.agency_limit_num >= 1000 || x.agency_limit_num === -1 || x.direct_limit_num >= 1000 || x.direct_limit_num === -1)).length;
-      const cheapBuyCnt = source.filter(x => (x.agency_limit_num >= 1000 || x.agency_limit_num === -1) && x.mgmt_custody_fee != null && Number(x.mgmt_custody_fee) <= 0.8).length;
+      const buy1kCnt = source.filter(x => (x.agency_limit_num >= 1000 || x.direct_limit_num >= 1000)).length;
+      const cheapBuyCnt = source.filter(x => (x.agency_limit_num >= 1000) && x.mgmt_custody_fee != null && Number(x.mgmt_custody_fee) <= 0.8).length;
       const bannerEl = document.getElementById(`${sec}BuyBanner`);
       if (bannerEl) {
         const sigText = state.market && state.market.sentiment ? state.market.sentiment.overall_label : "情绪中性";
