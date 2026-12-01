@@ -1,9 +1,12 @@
+import hashlib
 import json
 import math
 import os
 import re
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 import akshare as ak
 import pandas as pd
@@ -21,8 +24,8 @@ SP500_KW = r"标普"
 EXCLUDE_KW = r"美元|美钞|美汇|现汇|现钞|港币|港股|香港|中国|石油|天然气|消费|生物|医药|信息|科技精选|油气|医疗|黄金|商品|原油|房地产|红利"
 
 LIMIT_TITLE_KWS = [
-    "大额申购", "暂停申购", "恢复申购", "申购限额",
-    "金额限制", "限制申购", "申购上限", "限额", "暂停", "节假日"
+    "大额申购", "暂停申购", "暂停大额", "恢复申购", "申购限额",
+    "金额限制", "限制申购", "申购上限", "限额", "节假日"
 ]
 
 TRACKED_ETFS = [
@@ -49,7 +52,6 @@ HEADERS = {
     "Referer": "https://fundf10.eastmoney.com/"
 }
 
-DEFAULT_BARK_URL = "https://bark.youranzi.de/3cdh5mj7wiRryZWuPAf84u"
 CACHE_FILE = "data/fees_cache.json"
 OVERRIDE_FILE = "data/direct_overrides.json"
 AGENCY_OVERRIDE_FILE = "data/agency_overrides.json"
@@ -59,6 +61,60 @@ FUND_HISTORY_FILE = "data/fund_history.json"
 ETF_INLINE_HISTORY_DAYS = 90
 FUND_HISTORY_DAYS = 120
 CACHE_TTL_DAYS = 7
+FETCH_WORKERS = 6
+
+_THREAD_LOCAL = threading.local()
+_NOTICES_LOCK = threading.Lock()
+
+
+def get_http_session():
+    sess = getattr(_THREAD_LOCAL, "session", None)
+    if sess is None:
+        sess = requests.Session()
+        sess.headers.update(HEADERS)
+        _THREAD_LOCAL.session = sess
+    return sess
+
+
+def http_get_with_retry(url, params=None, timeout=8, retries=2, backoff=(0.8, 1.6)):
+    sess = get_http_session()
+    last_err = None
+    for attempt in range(retries + 1):
+        try:
+            res = sess.get(url, params=params, headers=HEADERS, timeout=timeout)
+            status_code = getattr(res, "status_code", 200)
+            if status_code in (429, 500, 502, 503, 504):
+                raise RuntimeError(f"HTTP {status_code}")
+            return res
+        except Exception as e:
+            last_err = e
+            if attempt < retries:
+                delay = backoff[attempt] if attempt < len(backoff) else (backoff[-1] if backoff else 0)
+                if delay > 0:
+                    time.sleep(delay)
+    raise last_err
+
+
+def get_cache_ttl_days(code):
+    digest = hashlib.md5(str(code).encode("utf-8")).hexdigest()
+    return CACHE_TTL_DAYS + (int(digest[:8], 16) % 4)
+
+
+def _is_redemption_only_title(title):
+    t = str(title or "")
+    return (
+        "赎回" in t
+        and not any(k in t for k in ("申购", "限额", "大额", "定投", "定期定额"))
+    )
+
+
+def _date_diff_days(d1_str, d2_str):
+    try:
+        d1 = datetime.strptime(str(d1_str)[:10], "%Y-%m-%d").date()
+        d2 = datetime.strptime(str(d2_str)[:10], "%Y-%m-%d").date()
+        return (d1 - d2).days
+    except Exception:
+        return None
 
 
 def write_json_atomic(path, obj, compact=False):
@@ -112,16 +168,17 @@ def safe_float(val, digits=2):
 
 
 def detect_share_class(name):
-    m = re.search(r"(?:人民币|\)|\s)([ACDEFI])(?:人民币|\s|\(|$)", name.upper())
+    upper = str(name or "").upper()
+    m = re.search(r"(?:人民币|\)|\s)([ACDEFIT])(?:人民币|\s|\(|$)", upper)
     if m:
         return m.group(1)
-    if name.upper().endswith(("A", "C", "D", "E", "F", "I")):
-        return name.upper()[-1]
+    if upper.endswith(("A", "C", "D", "E", "F", "I", "T")):
+        return upper[-1]
     return "其他"
 
 
 def format_limit(val, status):
-    st = str(status)
+    st = "" if (status is None or pd.isna(status)) else str(status).strip()
     if "暂停" in st:
         return "暂停申购", 0
     try:
@@ -130,8 +187,10 @@ def format_limit(val, status):
             return "限大额(见公告)", -1
         if num >= 1e9:
             return "不限额", 999999999
-        if num <= 0 and "限大额" in st:
-            return "限大额(其他平台)", -1
+        if num <= 0:
+            if "限大额" in st:
+                return "限大额(其他平台)", -1
+            return "暂停申购", 0
         return f"{int(num):,} 元", int(num)
     except (ValueError, TypeError):
         return "未知", -1
@@ -162,12 +221,18 @@ def extract_schedule_from_text(text, title="", pub_date=""):
     effective_date = ""
     resume_date = ""
     no_further_notice = bool(re.search(r"不再(?:另行|单独)公告", combined))
-    is_holiday_suspend = bool(re.search(r"(?:节假日|休市|非港股通|境外主要投资市场)", combined) and "暂停" in combined)
+    is_holiday_suspend = bool(
+        not _is_redemption_only_title(title)
+        and re.search(r"(?:节假日|休市|非港股通|境外主要投资市场)", combined)
+        and re.search(r"暂停(?:申购|办理|相关|上述|本基金)", combined)
+    )
 
-    # 1. 解析生效/暂停开始日期
+    # 1. 解析生效/暂停开始日期（兼容“因/于/自”、表格“起始日”、以及无前缀“2、2026年11月30日起”等写法）
     eff_pats = [
         r"(?:因|于|自)(\d{4})年(\d{1,2})月(\d{1,2})日(?:起|为境外|为非|暂停|将暂停|起暂停|起调整|起限制)",
-        r"(\d{4})年(\d{1,2})月(\d{1,2})日[^。；]{0,20}?(?:暂停申购|暂停办理|将暂停)"
+        r"(\d{4})年(\d{1,2})月(\d{1,2})日[^。；]{0,20}?(?:暂停申购|暂停办理|将暂停)",
+        r"(?:调整大额申购起始日|暂停大额申购起始日|暂停申购起始日|恢复申购起始日)[^\d]{0,6}(\d{4})年(\d{1,2})月(\d{1,2})日",
+        r"(?:^|[。；：:、，,\d])(\d{4})年(\d{1,2})月(\d{1,2})日起"
     ]
     for pat in eff_pats:
         m = re.search(pat, combined)
@@ -199,18 +264,18 @@ def extract_limit_from_text(text, share_class=""):
         return None
     clean = re.sub(r"\s+", "", text)
     if re.search(r"(?:取消|恢复)[^。；]{0,20}(?:大额申购|金额限制|申购限额)", clean) and not re.search(
-        r"(?:不超过|不得超过|上限为|调整为|调整至|限制为|限定为|限额为|设定为)(?:人民币)?[\d,]+(?:\.\d+)?(?:万|千)?元", clean
+        r"(?:不超过|不得超过|超过|上限为|调整为|调整至|限制为|限定为|限额为|设定为)(?:人民币)?[\d,]+(?:\.\d+)?(?:万|千)?元", clean
     ):
         return 999999999
 
     patterns = []
-    if share_class in ("A", "C", "D", "E", "F", "I"):
+    if share_class in ("A", "C", "D", "E", "F", "I", "T"):
         patterns.append(
-            rf"{share_class}类[^。；]{{0,80}}?(?:不超过|不得超过|上限为|调整为|调整至|限制为|限定为|限额为|设定为|金额限制为|金额为)(?:人民币)?([\d,]+(?:\.\d+)?)(万|千)?元"
+            rf"{share_class}类[^。；]{{0,80}}?(?:不超过|不得超过|超过|上限为|调整为|调整至|限制为|限定为|限额为|设定为|金额限制为|金额为)(?:人民币)?([\d,]+(?:\.\d+)?)(万|千)?元"
         )
     patterns.extend([
-        r"(?:单日单个基金账户|单个基金账户|每个基金账户|累计申购|大额申购|申购金额|申购限额|限制申购金额|金额限制)[^。；]{0,60}?(?:不超过|不得超过|上限为|调整为|调整至|限制为|限定为|限额为|设定为|为)(?:人民币)?([\d,]+(?:\.\d+)?)(万|千)?元",
-        r"(?:不超过|不得超过|上限为|调整为|调整至|限额为|设定为)(?:人民币)?([\d,]+(?:\.\d+)?)(万|千)?元"
+        r"(?:单日单个基金账户|单个基金账户|每个基金账户|累计申购|大额申购|申购金额|申购限额|限制申购金额|金额限制)[^。；]{0,60}?(?:不超过|不得超过|超过|上限为|调整为|调整至|限制为|限定为|限额为|设定为|为)(?:人民币)?([\d,]+(?:\.\d+)?)(万|千)?元",
+        r"(?:不超过|不得超过|超过|上限为|调整为|调整至|限额为|设定为)(?:人民币)?([\d,]+(?:\.\d+)?)(万|千)?元"
     ])
     for pat in patterns:
         m = re.search(pat, clean)
@@ -257,7 +322,7 @@ def extract_channel_limits(text, share_class=""):
         amt = _amount_in_segment(clause)
         if has_direct and amt is not None and out["direct_any"] is None:
             out["direct_any"] = amt
-        classes = set(re.findall(r"([ACDEFI])类", clause))
+        classes = set(re.findall(r"([ACDEFIT])类", clause))
         if share_class and classes and share_class not in classes:
             continue
         if has_direct and has_agency:
@@ -286,70 +351,143 @@ def extract_channel_limits(text, share_class=""):
     return out
 
 
+def _empty_notice():
+    return {
+        "title": "", "date": "", "has_channel_diff": False, "parsed_limit": None,
+        "channel_limits": {"direct": None, "agency": None, "default": None, "direct_any": None},
+        "effective_date": "", "resume_date": "", "no_further_notice": False, "is_holiday_suspend": False,
+        "quota_title": "", "quota_date": "", "quota_effective_date": "",
+        "holiday_title": "", "holiday_date": "", "holiday_effective_date": "",
+        "holiday_resume_date": "", "holiday_no_further_notice": False
+    }
+
+
 def fetch_notice_content(art_code, notices_cache):
     if not art_code:
         return ""
-    if art_code in notices_cache:
-        return notices_cache[art_code]
+    with _NOTICES_LOCK:
+        cached = notices_cache.get(art_code)
+    if cached is not None:
+        return cached
     url = "https://np-cnotice-stock.eastmoney.com/api/content/ann"
     try:
-        res = requests.get(
-            url, params={"art_code": art_code, "client_source": "web", "page_index": 1},
-            headers=HEADERS, timeout=8
+        res = http_get_with_retry(
+            url,
+            params={"art_code": art_code, "client_source": "web", "page_index": 1},
+            timeout=8,
+            retries=2,
         )
-        data = res.json().get("data") or {}
+        data = (res.json() or {}).get("data") or {}
         content = (data.get("notice_content") or data.get("attach_content") or "")[:3500]
         if content:
-            notices_cache[art_code] = content
+            with _NOTICES_LOCK:
+                notices_cache[art_code] = content
         return content
     except Exception:
         return ""
 
 
-def fetch_latest_limit_notice(code, share_class, notices_cache, need_body=False):
+def fetch_latest_limit_notice(code, share_class, notices_cache, need_body=False, prev_notice_meta=None):
     url = "https://api.fund.eastmoney.com/f10/JJGG"
+    got_response = False
+    had_network_error = False
+    quota_item = None
+    holiday_item = None
+    latest_item = None
+    seen_art_codes = set()
+
     for notice_type in (5, 0):
         params = {"fundcode": code, "pageIndex": 1, "pageSize": 20, "type": notice_type}
         try:
-            res = requests.get(url, params=params, headers=HEADERS, timeout=6)
+            res = http_get_with_retry(url, params=params, timeout=6, retries=2)
             items = (res.json() or {}).get("Data") or []
+            got_response = True
+            checked_matches = 0
             for item in items:
                 title = item.get("TITLE", "")
-                if any(k in title for k in LIMIT_TITLE_KWS):
-                    art_code = item.get("ID", "")
-                    pub_date = str(item.get("PUBLISHDATE", ""))[:10]
-                    need_schedule = any(k in title for k in ("暂停", "节假日", "恢复", "休市"))
-                    # 限额公告的正文必拉：渠道区分（直销 vs 代销）只写在正文里，
-                    # 标题里几乎从不出现，只看标题会把直销默认成代销。
-                    body = fetch_notice_content(art_code, notices_cache)
-                    parsed_limit = extract_limit_from_text(body, share_class)
-                    channel_limits = extract_channel_limits(body, share_class)
-                    has_diff = (
-                        "直销" in title or "代销" in title or "非直销" in title
-                        or channel_limits["direct"] is not None
-                        or channel_limits["agency"] is not None
-                    )
-                    sched = extract_schedule_from_text(body, title, pub_date)
-                    return {
-                        "title": title,
-                        "date": pub_date,
-                        "has_channel_diff": has_diff,
-                        "parsed_limit": parsed_limit,
-                        "channel_limits": channel_limits,
-                        "effective_date": sched["effective_date"],
-                        "resume_date": sched["resume_date"],
-                        "no_further_notice": sched["no_further_notice"],
-                        "is_holiday_suspend": sched["is_holiday_suspend"]
-                    }
-            if items:
+                if not any(k in title for k in LIMIT_TITLE_KWS) or _is_redemption_only_title(title):
+                    continue
+                art_code = item.get("ID", "")
+                if art_code and art_code in seen_art_codes:
+                    continue
+                if art_code:
+                    seen_art_codes.add(art_code)
+                pub_date = str(item.get("PUBLISHDATE", ""))[:10]
+                # 限额公告的正文必拉：渠道区分（直销 vs 代销）只写在正文里，
+                # 标题里几乎从不出现，只看标题会把直销默认成代销。
+                body = fetch_notice_content(art_code, notices_cache)
+                parsed_limit = extract_limit_from_text(body, share_class)
+                channel_limits = extract_channel_limits(body, share_class)
+                sched = extract_schedule_from_text(body, title, pub_date)
+                has_diff = (
+                    "直销" in title or "代销" in title or "非直销" in title
+                    or channel_limits["direct"] is not None
+                    or channel_limits["agency"] is not None
+                )
+                entry = {
+                    "title": title,
+                    "date": pub_date,
+                    "has_channel_diff": has_diff,
+                    "parsed_limit": parsed_limit,
+                    "channel_limits": channel_limits,
+                    "effective_date": sched["effective_date"],
+                    "resume_date": sched["resume_date"],
+                    "no_further_notice": sched["no_further_notice"],
+                    "is_holiday_suspend": sched["is_holiday_suspend"],
+                }
+                if latest_item is None or (entry["date"] and entry["date"] > latest_item["date"]):
+                    latest_item = entry
+                if sched["is_holiday_suspend"]:
+                    if holiday_item is None or (entry["date"] and entry["date"] > holiday_item["date"]):
+                        holiday_item = entry
+                else:
+                    if quota_item is None or (entry["date"] and entry["date"] > quota_item["date"]):
+                        quota_item = entry
+                checked_matches += 1
+                # 节假日公告与大额限额公告分开提取：命中节假日公告后继续向后找最近一条限额公告
+                if quota_item is not None and (holiday_item is not None or checked_matches >= 3):
+                    break
+            if quota_item is not None:
                 break
         except Exception:
-            pass
-    return {
-        "title": "", "date": "", "has_channel_diff": False, "parsed_limit": None,
-        "channel_limits": {"direct": None, "agency": None, "default": None, "direct_any": None},
-        "effective_date": "", "resume_date": "", "no_further_notice": False, "is_holiday_suspend": False
-    }
+            had_network_error = True
+
+    if not got_response and had_network_error:
+        if isinstance(prev_notice_meta, dict) and prev_notice_meta:
+            reused = _empty_notice()
+            reused.update(prev_notice_meta)
+            reused["channel_limits"] = dict(prev_notice_meta.get("channel_limits") or reused["channel_limits"])
+            return reused
+        return _empty_notice()
+
+    if quota_item is None and holiday_item is None:
+        return _empty_notice()
+
+    out = _empty_notice()
+    primary = latest_item or quota_item or holiday_item
+    out["title"] = primary["title"]
+    out["date"] = primary["date"]
+    out["effective_date"] = primary["effective_date"]
+    out["resume_date"] = primary["resume_date"]
+    out["no_further_notice"] = primary["no_further_notice"]
+
+    if quota_item is not None:
+        out["has_channel_diff"] = quota_item["has_channel_diff"]
+        out["parsed_limit"] = quota_item["parsed_limit"]
+        out["channel_limits"] = quota_item["channel_limits"]
+        out["quota_title"] = quota_item["title"]
+        out["quota_date"] = quota_item["date"]
+        out["quota_effective_date"] = quota_item["effective_date"]
+
+    if holiday_item is not None:
+        out["is_holiday_suspend"] = True
+        out["holiday_title"] = holiday_item["title"]
+        out["holiday_date"] = holiday_item["date"]
+        out["holiday_effective_date"] = holiday_item["effective_date"]
+        out["holiday_resume_date"] = holiday_item["resume_date"]
+        out["holiday_no_further_notice"] = holiday_item["no_further_notice"]
+
+    return out
 
 
 def parse_pingzhong_payload(txt, full_nav=False, max_nav_days=FUND_HISTORY_DAYS):
@@ -416,7 +554,7 @@ def parse_pingzhong_payload(txt, full_nav=False, max_nav_days=FUND_HISTORY_DAYS)
 def fetch_pingzhong_history(code, full_nav=False, max_nav_days=FUND_HISTORY_DAYS):
     url = f"https://fund.eastmoney.com/pingzhongdata/{code}.js"
     try:
-        res = requests.get(url, headers=HEADERS, timeout=8)
+        res = http_get_with_retry(url, timeout=8, retries=1)
         return parse_pingzhong_payload(res.text, full_nav=full_nav, max_nav_days=max_nav_days)
     except Exception:
         return None, None, {}, []
@@ -511,12 +649,32 @@ def update_fund_history_entry(
     }
 
 
-def fetch_fund_fees(code):
+def is_fee_cache_valid(fee_info, code, today_utc, require_scale=False):
+    if not isinstance(fee_info, dict) or "cached_at" not in fee_info:
+        return False
+    if fee_info.get("mgmt_custody_fee") is None:
+        return False
+    try:
+        cached_dt = datetime.strptime(fee_info["cached_at"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        if (today_utc - cached_dt).days < get_cache_ttl_days(code):
+            if require_scale:
+                return fee_info.get("scale") is not None
+            return "scale" in fee_info
+    except Exception:
+        pass
+    return False
+
+
+def fetch_fund_fees(code, scale_yi=None):
     url = f"https://fundf10.eastmoney.com/jjfl_{code}.html"
-    res = requests.get(url, headers=HEADERS, timeout=10)
+    res = http_get_with_retry(url, timeout=10, retries=1)
+    if getattr(res, "status_code", 200) >= 400:
+        raise RuntimeError(f"HTTP {res.status_code}")
     res.encoding = "utf-8"
     soup = BeautifulSoup(res.text, "html.parser")
     text = soup.get_text(" ", strip=True)
+    if "管理费率" not in text and "托管费率" not in text and "费率" not in text:
+        raise RuntimeError("fee page missing fee keywords")
 
     mgmt_m = re.search(r"管理费率[^\d]{0,12}([\d.]+)%", text)
     cust_m = re.search(r"托管费率[^\d]{0,12}([\d.]+)%", text)
@@ -541,7 +699,6 @@ def fetch_fund_fees(code):
                         purchase_orig = purchase_disc = float(rates[0])
             break
 
-    _, scale_yi, _ = fetch_pingzhong_extra(code)
     return {
         "mgmt_fee": round(mgmt, 4),
         "custody_fee": round(cust, 4),
@@ -558,7 +715,7 @@ def fetch_etf_quotes_fast():
     syms = ",".join(f"{e['mkt']}{e['code']}" for e in TRACKED_ETFS)
     quotes = {}
     try:
-        res = requests.get(f"https://qt.gtimg.cn/q={syms}", headers=HEADERS, timeout=8)
+        res = http_get_with_retry(f"https://qt.gtimg.cn/q={syms}", timeout=8, retries=1)
         for line in res.text.strip().splitlines():
             m = re.search(r'v_(?:sh|sz)(\d{6})="([^"]+)"', line)
             if not m:
@@ -581,7 +738,7 @@ def fetch_etf_kline_fast(mkt, code):
     url = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={mkt}{code},day,,,1500,"
     kline = []
     try:
-        res = requests.get(url, headers=HEADERS, timeout=8)
+        res = http_get_with_retry(url, timeout=8, retries=1)
         data = ((res.json() or {}).get("data") or {}).get(f"{mkt}{code}") or {}
         rows = data.get("day") or data.get("qfqday") or []
         for r in rows:
@@ -607,36 +764,40 @@ def fetch_etf_list(fees_cache, today_utc, now_dt=None, overnight_quotes=None):
             for sym in unique_symbols
         }
 
+    def _fetch_one_etf(meta):
+        code, mkt = meta["code"], meta["mkt"]
+        cached_fee = fees_cache.get(code)
+        need_refresh = not is_fee_cache_valid(cached_fee, code, today_utc, require_scale=True)
+        ret_1y, scale_fb, nav_map = fetch_pingzhong_extra(code, full_nav=True)
+        kline = fetch_etf_kline_fast(mkt, code)
+        refreshed_fee = None
+        if need_refresh:
+            try:
+                refreshed_fee = fetch_fund_fees(code, scale_yi=scale_fb)
+            except Exception:
+                refreshed_fee = None
+        return meta, cached_fee, refreshed_fee, ret_1y, scale_fb, nav_map, kline
+
+    with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
+        fetched_etfs = list(pool.map(_fetch_one_etf, TRACKED_ETFS))
+
     etf_results = []
     etf_history = {}
 
-    for meta in TRACKED_ETFS:
-        code, mkt = meta["code"], meta["mkt"]
+    for meta, cached_fee, refreshed_fee, ret_1y, scale_fb, nav_map, kline in fetched_etfs:
+        code = meta["code"]
         track_sym = meta.get("symbol", "QQQ")
         q = quotes.get(code, {})
         price, chg_pct, turnover = q.get("price"), q.get("chg_pct"), q.get("turnover")
 
-        fee_info = fees_cache.get(code)
-        need_refresh = True
-        if isinstance(fee_info, dict) and "cached_at" in fee_info and fee_info.get("mgmt_custody_fee", 0) > 0:
-            try:
-                cached_dt = datetime.strptime(fee_info["cached_at"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
-                if (today_utc - cached_dt).days < CACHE_TTL_DAYS and fee_info.get("scale") is not None:
-                    need_refresh = False
-            except Exception:
-                pass
-        if need_refresh:
-            try:
-                fee_info = fetch_fund_fees(code)
-                if fee_info["mgmt_custody_fee"] > 0:
-                    fees_cache[code] = fee_info
-            except Exception:
-                fee_info = fee_info or {"mgmt_custody_fee": 0.6, "scale": None}
+        if refreshed_fee is not None:
+            fee_info = refreshed_fee
+            fees_cache[code] = fee_info
+        else:
+            fee_info = cached_fee or {"mgmt_custody_fee": 0.6, "scale": None}
 
-        ret_1y, scale_fb, nav_map = fetch_pingzhong_extra(code, full_nav=True)
         scale_val = fee_info.get("scale") if fee_info.get("scale") is not None else scale_fb
 
-        kline = fetch_etf_kline_fast(mkt, code)
         prem_dates, prem_vals = [], []
         for d_str, close_p in kline:
             if d_str in nav_map and nav_map[d_str] > 0:
@@ -743,78 +904,299 @@ def build_active_top5(purchase_df, rank_df):
         return []
 
 
-DEFAULT_PUSH_CFG = {
-    "bark_url": DEFAULT_BARK_URL,
-    "quota": {
-        "enabled": True,
-        "time": "09:30",
-        "template": "检测到 {count} 项额度变动：\n{details}"
+def resolve_fund_quota(
+    code,
+    share_class,
+    raw_limit_val,
+    raw_status,
+    notice,
+    normal_limits,
+    agency_overrides,
+    direct_overrides,
+    today_bj_str,
+):
+    """综合天天基金主源、公告解析、节假日排期与手动覆盖，计算代销与直销最终额度。"""
+    status_str = "" if (raw_status is None or pd.isna(raw_status)) else str(raw_status).strip()
+    raw_status_empty = (status_str == "")
+    agency_text, agency_num = format_limit(raw_limit_val, status_str)
+
+    notice = notice or _empty_notice()
+    ch = notice.get("channel_limits") or {}
+    has_separate_quota = bool(notice.get("quota_title") or notice.get("quota_date") or notice.get("quota_effective_date"))
+    quota_title = notice.get("quota_title") or ("" if (notice.get("is_holiday_suspend") and not has_separate_quota) else (notice.get("title") or ""))
+    quota_date = notice.get("quota_date") or ("" if (notice.get("is_holiday_suspend") and not has_separate_quota) else (notice.get("date") or ""))
+    quota_eff_date = notice.get("quota_effective_date") or ("" if (notice.get("is_holiday_suspend") and not has_separate_quota) else (notice.get("effective_date") or ""))
+    quota_effective = not (quota_eff_date and today_bj_str < quota_eff_date)
+
+    need_notice_body = (agency_num == -1 and "限大额" in status_str)
+    quota_is_limit_only = bool(quota_title) and any(
+        k in quota_title for k in ("大额申购", "暂停大额", "申购限额", "金额限制", "限制申购", "申购上限", "限额", "恢复申购")
+    )
+    need_empty_status_supplement = (
+        raw_status_empty and agency_num == 0 and quota_effective and quota_is_limit_only
+    )
+
+    if need_notice_body:
+        # 天天未代销时才用公告补代销数；公告里那个单个数可能是直销数
+        # （如大成纳指表格里的 50 元就是直销），绝不能直接拿来当作代销。
+        if quota_effective and ch.get("agency"):
+            agency_num = ch["agency"]
+            agency_text, status_str = f"{agency_num:,} 元", "其他平台可买(据公告)"
+        elif quota_effective and notice.get("parsed_limit") == 999999999:
+            agency_num, agency_text, status_str = 999999999, "不限额", "其他平台可买(据公告)"
+        elif quota_effective and notice.get("parsed_limit") and not ch.get("direct"):
+            # 公告不分渠道，单个数就是通用限额，才能当作代销
+            agency_num = notice["parsed_limit"]
+            agency_text, status_str = f"{agency_num:,} 元", "其他平台可买(据公告)"
+        else:
+            agency_text, status_str = "限大额(见公告)", "天天未代销·其他平台可买"
+    elif need_empty_status_supplement:
+        # T 类等天天状态为空且限额为 0 的份额，若最新有效公告明确为大额限额（如广发 T 类 10,000 元），从公告补数
+        if ch.get("agency"):
+            agency_num = ch["agency"]
+            agency_text, status_str = f"{agency_num:,} 元", "其他平台可买(据公告)"
+        elif notice.get("parsed_limit") == 999999999:
+            agency_num, agency_text, status_str = 999999999, "不限额", "其他平台可买(据公告)"
+        elif notice.get("parsed_limit") and not ch.get("direct"):
+            agency_num = notice["parsed_limit"]
+            agency_text, status_str = f"{agency_num:,} 元", "其他平台可买(据公告)"
+
+    # ===== 精准生效时间与节假日到期自动恢复逻辑 =====
+    hol_eff = notice.get("holiday_effective_date") or (notice.get("effective_date") if notice.get("is_holiday_suspend") else "") or ""
+    hol_res = notice.get("holiday_resume_date") or (notice.get("resume_date") if notice.get("is_holiday_suspend") else "") or ""
+    hol_no_further = bool(
+        notice.get("holiday_no_further_notice")
+        or (notice.get("no_further_notice") if notice.get("is_holiday_suspend") else False)
+    )
+    hol_span = _date_diff_days(hol_res, hol_eff) if (hol_eff and hol_res) else None
+    is_holiday_sched = bool(
+        notice.get("is_holiday_suspend")
+        and hol_eff and hol_res
+        and hol_span is not None and 0 < hol_span <= 30
+    )
+
+    saved_normal = normal_limits.get(code)
+    if not isinstance(saved_normal, dict):
+        saved_normal = None
+
+    is_currently_open = (agency_num > 0) or (
+        agency_num == -1 and ("限大额" in status_str or "限大额" in agency_text)
+    )
+    in_holiday_pause = False
+    notice_schedule = ""
+    eff_date_out = quota_eff_date
+    res_date_out = ""
+    notice_title_out = quota_title or notice.get("title") or ""
+    notice_date_out = quota_date or notice.get("date") or ""
+
+    if is_holiday_sched:
+        if today_bj_str < hol_eff:
+            # 节假日预告期：仅当当前确为开放状态时展示预告并记录暂停前额度
+            if is_currently_open:
+                notice_schedule = f"预告：{hol_eff[5:]} 暂停，{hol_res[5:]} 恢复"
+                eff_date_out, res_date_out = hol_eff, hol_res
+                notice_title_out = notice.get("holiday_title") or notice.get("title") or notice_title_out
+                notice_date_out = notice.get("holiday_date") or notice.get("date") or notice_date_out
+                normal_limits[code] = {
+                    "agency_num": agency_num,
+                    "agency_text": agency_text,
+                    "status": status_str,
+                    "paused_by_holiday": False,
+                    "pre_holiday_eff": hol_eff,
+                    "updated_at": today_bj_str,
+                }
+            else:
+                # 节假日前已处于长期暂停，失效旧的 normal_limits，避免节后假恢复
+                normal_limits.pop(code, None)
+        elif hol_eff <= today_bj_str < hol_res:
+            # 节假日生效暂停期
+            in_holiday_pause = True
+            prev_age = _date_diff_days(hol_eff, saved_normal.get("updated_at", "")) if saved_normal else None
+            was_open_before_holiday = is_currently_open or bool(
+                saved_normal
+                and saved_normal.get("agency_num", 0) != 0
+                and (
+                    (
+                        saved_normal.get("paused_by_holiday") is True
+                        and (not saved_normal.get("holiday_eff") or saved_normal.get("holiday_eff") == hol_eff)
+                    )
+                    or saved_normal.get("pre_holiday_eff") == hol_eff
+                    or (prev_age is not None and 0 <= prev_age <= 7)
+                )
+            )
+            if was_open_before_holiday:
+                base_num = agency_num if is_currently_open else saved_normal["agency_num"]
+                base_text = agency_text if is_currently_open else saved_normal["agency_text"]
+                base_status = status_str if is_currently_open else saved_normal.get("status", "开放申购")
+                normal_limits[code] = {
+                    "agency_num": base_num,
+                    "agency_text": base_text,
+                    "status": base_status,
+                    "paused_by_holiday": True,
+                    "holiday_eff": hol_eff,
+                    "holiday_res": hol_res,
+                    "updated_at": today_bj_str,
+                }
+                agency_num, agency_text, status_str = 0, "暂停申购", "节假日/临时暂停"
+                notice_schedule = f"暂停中：{hol_res[5:]} 自动恢复原额度"
+                eff_date_out, res_date_out = hol_eff, hol_res
+                notice_title_out = notice.get("holiday_title") or notice.get("title") or notice_title_out
+                notice_date_out = notice.get("holiday_date") or notice.get("date") or notice_date_out
+            else:
+                # 节假日前已长期暂停：不标记 paused_by_holiday，清理陈旧 normal_limits
+                normal_limits.pop(code, None)
+        else:
+            # today_bj_str >= hol_res：已到/已过恢复日
+            days_since_res = _date_diff_days(today_bj_str, hol_res)
+            if agency_num == 0:
+                can_auto_resume = bool(
+                    saved_normal
+                    and saved_normal.get("agency_num", 0) != 0
+                    and days_since_res is not None
+                    and 0 <= days_since_res <= 3
+                    and (
+                        (
+                            saved_normal.get("paused_by_holiday") is True
+                            and (not saved_normal.get("holiday_res") or saved_normal.get("holiday_res") == hol_res)
+                        )
+                        or saved_normal.get("pre_holiday_eff") == hol_eff
+                    )
+                )
+                if can_auto_resume:
+                    agency_num = saved_normal["agency_num"]
+                    agency_text = saved_normal["agency_text"]
+                    status_str = saved_normal.get("status", "开放申购")
+                    notice_schedule = f"{hol_res[5:]} 已自动恢复原额度"
+                    eff_date_out, res_date_out = hol_eff, hol_res
+                    # 天天基金仍未切回开放期间保持节假日恢复上下文，防止同日后续抓取反复横跳
+                    normal_limits[code] = {
+                        "agency_num": agency_num,
+                        "agency_text": agency_text,
+                        "status": status_str,
+                        "paused_by_holiday": True,
+                        "holiday_eff": hol_eff,
+                        "holiday_res": hol_res,
+                        "updated_at": today_bj_str,
+                    }
+                else:
+                    # 仍为暂停且非确认的节假日暂停：严禁标“已恢复申购”，并清理陈旧 normal_limits
+                    normal_limits.pop(code, None)
+            else:
+                if quota_effective and hol_no_further and days_since_res is not None and 0 <= days_since_res <= 7:
+                    notice_schedule = f"{hol_res[5:]} 已恢复申购"
+                    if not quota_title:
+                        eff_date_out, res_date_out = hol_eff, hol_res
+                if is_currently_open:
+                    normal_limits[code] = {
+                        "agency_num": agency_num,
+                        "agency_text": agency_text,
+                        "status": status_str,
+                        "paused_by_holiday": False,
+                        "updated_at": today_bj_str,
+                    }
+    else:
+        if is_currently_open:
+            normal_limits[code] = {
+                "agency_num": agency_num,
+                "agency_text": agency_text,
+                "status": status_str,
+                "paused_by_holiday": False,
+                "updated_at": today_bj_str,
+            }
+        elif agency_num == 0:
+            # 长期暂停申购：立即失效历史 normal_limits
+            normal_limits.pop(code, None)
+
+    if not notice_schedule and quota_eff_date and today_bj_str < quota_eff_date:
+        notice_schedule = f"预告：{quota_eff_date[5:]} 起生效"
+        eff_date_out = quota_eff_date
+
+    # 代销渠道覆盖：某些份额根本没有代销渠道（如 021000 南方纳指 I 类，
+    # 实测仅直销），天天基金给的数其实是直销限额，不能当作代销额度。
+    # limit_num 为 null 表示该渠道不存在，代销显示为“—”。
+    # 覆盖在排期/暂停逻辑之后应用，所以暂停判断仍按天天基金的原始值走，
+    # 且 normal_limits 里存的仍是原始值，下次恢复不受影响。
+    agency_overridden = code in agency_overrides
+    agency_num_raw, agency_text_raw = agency_num, agency_text
+    agency_note = None
+    if agency_overridden:
+        ov_a = agency_overrides[code]
+        agency_num = ov_a.get("limit_num")  # None = 无此渠道
+        agency_text = ov_a.get("limit_text") or "—"
+        agency_note = ov_a.get("note")
+
+    # 直销优先级：明确无直销渠道(manual None) > 节假日暂停/代销暂停 > 生效中的公告分渠道解析 > 手动覆盖 > 默认同代销。
+    # P1-2: 若新限额公告尚未生效 (today_bj_str < quota_eff_date)，暂不提前应用新公告的 ch_direct。
+    ch_direct = ch.get("direct") if quota_effective else None
+    ch_default = ch.get("default") if quota_effective else None
+    ch_direct_any = ch.get("direct_any") if quota_effective else None
+    direct_notice_title = quota_title or notice.get("title") or ""
+
+    ov_direct = direct_overrides.get(code)
+    if ov_direct is not None and ov_direct.get("limit_num") is None:
+        # P0-1 #4: 明确无直销渠道（如天弘 D 类），优先保持 None / "—"，不被代销暂停覆写
+        direct_num = None
+        direct_text = ov_direct.get("limit_text") or "—"
+        direct_source = "manual"
+        direct_note = ov_direct.get("note", "该份额无直销渠道")
+    elif in_holiday_pause:
+        direct_num, direct_text = 0, "暂停申购"
+        direct_source, direct_note = "same_as_agency", "节假日/临时暂停，直销同为暂停"
+    elif (agency_num == 0 or agency_num_raw == 0) and not ch_direct:
+        # 暂停：代销暂停时直销同为暂停，不再输出“渠道有差异(见公告)”
+        direct_num, direct_text = 0, "暂停申购"
+        direct_source, direct_note = "same_as_agency", "代销暂停，直销同为暂停"
+    elif ch_direct:
+        direct_num = ch_direct
+        direct_text = "不限额(见公告)" if direct_num == 999999999 else f"{direct_num:,} 元"
+        direct_source, direct_note = "notice_diff", direct_notice_title
+    elif ov_direct is not None:
+        direct_num, direct_text = ov_direct["limit_num"], ov_direct["limit_text"]
+        direct_source, direct_note = "manual", ov_direct.get("note", "已手动校准")
+    elif ch_direct is None and ch_default is not None and ch_direct_any is not None:
+        # 公告分了渠道，但直销条款只列了别的份额（如建信直销 50 元只写 A/C，
+        # D 类不在其中）：本份额直销用公告里的通用限额（如建信 D 类 10 元）
+        direct_num, direct_text = ch_default, f"{ch_default:,} 元"
+        direct_source, direct_note = "notice_diff", direct_notice_title
+    else:
+        if agency_num is None:
+            # 代销渠道不存在：天天基金的单个数其实是直销限额，
+            # 直销直接用原始值，不写“同代销”
+            direct_num, direct_text = agency_num_raw, agency_text_raw
+            direct_source, direct_note = "manual", agency_note or "该份额无代销渠道，限额为直销限额"
+        else:
+            direct_num, direct_text = agency_num, agency_text
+            direct_source, direct_note = "same_as_agency", "未见渠道区分公告，默认同代销"
+
+    return {
+        "status": status_str,
+        "agency_limit_text": agency_text,
+        "agency_limit_num": agency_num,
+        "agency_note": agency_note,
+        "direct_limit_text": direct_text,
+        "direct_limit_num": direct_num,
+        "direct_source": direct_source,
+        "direct_note": direct_note,
+        "notice_title": notice_title_out,
+        "notice_date": notice_date_out,
+        "effective_date": eff_date_out,
+        "resume_date": res_date_out,
+        "notice_schedule": notice_schedule,
     }
-}
-
-
-def _hhmm_to_mins(hhmm, fallback):
-    try:
-        parts = str(hhmm or fallback).split(":")
-        return int(parts[0]) * 60 + int(parts[1])
-    except Exception:
-        p = fallback.split(":")
-        return int(p[0]) * 60 + int(p[1])
-
-
-def send_bark_quota_alert(changes, now_bj):
-    if not changes:
-        return
-
-    file_cfg = load_json("data/push_config.json", {})
-    q_cfg = {**DEFAULT_PUSH_CFG["quota"], **(file_cfg.get("quota") or {})}
-    if not q_cfg.get("enabled", True):
-        return
-
-    bark_base = (os.getenv("BARK_URL") or file_cfg.get("bark_url") or DEFAULT_BARK_URL).strip().rstrip("/")
-    if not bark_base:
-        return
-
-    force = os.getenv("FORCE_BARK", "").strip() == "1"
-    cur_mins = now_bj.hour * 60 + now_bj.minute
-    target_mins = _hhmm_to_mins(q_cfg.get("time"), "09:30")
-    in_window = abs(cur_mins - target_mins) <= 20
-    if not (force or in_window):
-        return
-
-    lines = [
-        f"{c['name']}({c['code']}) {c['channel']}：{c['old']} -> {c['new']}"
-        for c in changes[:12]
-    ]
-    if len(changes) > 12:
-        lines.append(f"...另有 {len(changes) - 12} 项变化，请打开监控台查看")
-    details_str = "\n".join(lines)
-
-    tpl = str(q_cfg.get("template") or "").strip() or DEFAULT_PUSH_CFG["quota"]["template"]
-    body = tpl.replace("{count}", str(len(changes))).replace("{details}", details_str)
-    title = f"QDII 限额变化提醒（{len(changes)}项）"
-
-    try:
-        requests.post(
-            f"{bark_base}/",
-            json={
-                "title": title,
-                "body": body,
-                "group": "QDII限额",
-                "url": "https://qdii.youranzi.de/"
-            },
-            timeout=10
-        )
-    except Exception:
-        pass
 
 
 def main():
     os.makedirs("data", exist_ok=True)
     fees_cache = load_json(CACHE_FILE, {})
     notices_cache = fees_cache.get("__notices__", {})
-    prev_limits = fees_cache.get("__last_limits__", {})
+    if not isinstance(notices_cache, dict):
+        notices_cache = {}
+    notice_meta_cache = fees_cache.get("__notice_meta__", {})
+    if not isinstance(notice_meta_cache, dict):
+        notice_meta_cache = {}
     normal_limits = fees_cache.get("__normal_limits__", {})
+    if not isinstance(normal_limits, dict):
+        normal_limits = {}
     direct_overrides = load_json(OVERRIDE_FILE, {})
     agency_overrides = load_json(AGENCY_OVERRIDE_FILE, {})
     prev_fund_history = load_json(FUND_HISTORY_FILE, {})
@@ -868,98 +1250,71 @@ def main():
     now_bj = datetime.now(tz_bj)
     today_bj_str = now_bj.strftime("%Y-%m-%d")
 
+    rows = [row for _, row in filtered.iterrows()]
+
+    def _fetch_one_fund(row):
+        code = row["基金代码"]
+        name = str(row["基金简称"])
+        share_class = detect_share_class(name)
+        status_str = "" if (row["申购状态"] is None or pd.isna(row["申购状态"])) else str(row["申购状态"]).strip()
+        _, agency_num = format_limit(row["日累计限定金额"], status_str)
+        need_notice_body = (agency_num == -1 and "限大额" in status_str)
+
+        notice = fetch_latest_limit_notice(
+            code,
+            share_class,
+            notices_cache,
+            need_body=need_notice_body,
+            prev_notice_meta=notice_meta_cache.get(code),
+        )
+        pz_1y, pz_scale, pz_nav_map, pz_scale_pts = fetch_pingzhong_history(code, max_nav_days=FUND_HISTORY_DAYS)
+
+        cached_fee = fees_cache.get(code)
+        need_refresh = not is_fee_cache_valid(cached_fee, code, today_utc, require_scale=False)
+        refreshed_fee = None
+        if need_refresh:
+            try:
+                refreshed_fee = fetch_fund_fees(code, scale_yi=pz_scale)
+            except Exception:
+                refreshed_fee = None
+        return row, share_class, notice, (pz_1y, pz_scale, pz_nav_map, pz_scale_pts), cached_fee, refreshed_fee
+
+    with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
+        fetched_funds = list(pool.map(_fetch_one_fund, rows))
+
     nasdaq_list, sp500_list = [], []
-    new_limits = {}
-    changes = []
     fund_history = {}
 
-    for _, row in filtered.iterrows():
+    for row, share_class, notice, pz_tuple, cached_fee, refreshed_fee in fetched_funds:
         code = row["基金代码"]
         name = str(row["基金简称"])
         category = "nasdaq" if re.search(NASDAQ_KW, name) else "sp500"
-        share_class = detect_share_class(name)
+        pz_1y, pz_scale, pz_nav_map, pz_scale_pts = pz_tuple
 
-        status_str = str(row["申购状态"])
-        agency_text, agency_num = format_limit(row["日累计限定金额"], status_str)
+        if notice and (notice.get("title") or notice.get("quota_title") or notice.get("holiday_title")):
+            notice_meta_cache[code] = notice
 
-        need_notice_body = (agency_num == -1 and "限大额" in status_str)
-        notice = fetch_latest_limit_notice(code, share_class, notices_cache, need_body=need_notice_body)
-
-        if need_notice_body:
-            # 天天未代销时才用公告补代销数；公告里那个单个数可能是直销数
-            # （如大成纳指表格里的 100 元就是直销），绝不能直接拿来当作代销。
-            ch = notice.get("channel_limits") or {}
-            if ch.get("agency"):
-                agency_num = ch["agency"]
-                agency_text, status_str = f"{agency_num:,} 元", "其他平台可买(据公告)"
-            elif notice["parsed_limit"] == 999999999:
-                agency_num, agency_text, status_str = 999999999, "不限额", "其他平台可买(据公告)"
-            elif notice["parsed_limit"] and not ch.get("direct"):
-                # 公告不分渠道，单个数就是通用限额，才能当作代销
-                agency_num = notice["parsed_limit"]
-                agency_text, status_str = f"{agency_num:,} 元", "其他平台可买(据公告)"
-            else:
-                agency_text, status_str = "限大额(见公告)", "天天未代销·其他平台可买"
-
-        # ===== 精准生效时间与到期自动恢复逻辑 =====
-        eff_date = notice.get("effective_date") or ""
-        res_date = notice.get("resume_date") or ""
-        notice_schedule = ""
-        saved_normal = normal_limits.get(code)
-
-        if eff_date and res_date:
-            if today_bj_str < eff_date:
-                # 预告期：未到暂停生效日，保持暂停前原额度
-                notice_schedule = f"预告：{eff_date[5:]} 暂停，{res_date[5:]} 恢复"
-                if agency_num == 0 and saved_normal and saved_normal.get("agency_num", 0) != 0:
-                    agency_num = saved_normal["agency_num"]
-                    agency_text = saved_normal["agency_text"]
-                    status_str = saved_normal.get("status", "开放申购")
-            elif eff_date <= today_bj_str < res_date:
-                # 生效暂停期
-                agency_num, agency_text, status_str = 0, "暂停申购", "节假日/临时暂停"
-                notice_schedule = f"暂停中：{res_date[5:]} 自动恢复原额度"
-            elif today_bj_str >= res_date:
-                # 已到恢复日：若仍显示暂停（因不再另行公告），自动恢复暂停前额度
-                if agency_num == 0 and saved_normal and saved_normal.get("agency_num", 0) != 0:
-                    agency_num = saved_normal["agency_num"]
-                    agency_text = saved_normal["agency_text"]
-                    status_str = saved_normal.get("status", "开放申购")
-                    notice_schedule = f"{res_date[5:]} 已自动恢复原额度"
-                elif notice.get("no_further_notice"):
-                    notice_schedule = f"{res_date[5:]} 已恢复申购"
-        elif eff_date and today_bj_str < eff_date:
-            notice_schedule = f"预告：{eff_date[5:]} 起生效"
-
-        # 记录非暂停状态下的正常额度，供节假日/临时暂停到期后精准还原
-        if agency_num != 0:
-            normal_limits[code] = {
-                "agency_num": agency_num,
-                "agency_text": agency_text,
-                "status": status_str
+        if refreshed_fee is not None:
+            fee_info = refreshed_fee
+            fees_cache[code] = fee_info
+        else:
+            fee_info = cached_fee or {
+                "mgmt_fee": 0.0, "custody_fee": 0.0, "mgmt_custody_fee": 0.0,
+                "service_fee": 0.0, "purchase_fee_orig": 0.0,
+                "purchase_fee": parse_percent(row["手续费"]), "scale": pz_scale
             }
 
-        fee_info = fees_cache.get(code)
-        need_refresh = True
-        if isinstance(fee_info, dict) and "cached_at" in fee_info and fee_info.get("mgmt_custody_fee", 0) > 0:
-            try:
-                cached_dt = datetime.strptime(fee_info["cached_at"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
-                if (today_utc - cached_dt).days < CACHE_TTL_DAYS and "scale" in fee_info:
-                    need_refresh = False
-            except Exception:
-                pass
-
-        if need_refresh:
-            try:
-                fee_info = fetch_fund_fees(code)
-                if fee_info["mgmt_custody_fee"] > 0:
-                    fees_cache[code] = fee_info
-            except Exception:
-                fee_info = fee_info or {
-                    "mgmt_fee": 0.0, "custody_fee": 0.0, "mgmt_custody_fee": 0.0,
-                    "service_fee": 0.0, "purchase_fee_orig": 0.0,
-                    "purchase_fee": parse_percent(row["手续费"]), "scale": None
-                }
+        quota = resolve_fund_quota(
+            code=code,
+            share_class=share_class,
+            raw_limit_val=row["日累计限定金额"],
+            raw_status=row["申购状态"],
+            notice=notice,
+            normal_limits=normal_limits,
+            agency_overrides=agency_overrides,
+            direct_overrides=direct_overrides,
+            today_bj_str=today_bj_str,
+        )
 
         purchase_fee = fee_info.get("purchase_fee", 0.0)
         if purchase_fee == 0.0 and share_class == "A":
@@ -969,72 +1324,16 @@ def main():
                 if fee_info.get("purchase_fee_orig", 0) == 0:
                     fee_info["purchase_fee_orig"] = round(fallback_fee * 10, 2)
 
-        # 代销渠道覆盖：某些份额根本没有代销渠道（如 021000 南方纳指 I 类，
-        # 实测仅直销），天天基金给的数其实是直销限额，不能当作代销额度。
-        # limit_num 为 null 表示该渠道不存在，代销显示为“—”。
-        # 覆盖在排期/暂停逻辑之后应用，所以暂停判断仍按天天基金的原始值走，
-        # 且 normal_limits 里存的仍是原始值，下次恢复不受影响。
-        agency_overridden = code in agency_overrides
-        agency_num_raw, agency_text_raw = agency_num, agency_text
-        agency_note = None
-        if agency_overridden:
-            ov_a = agency_overrides[code]
-            agency_num = ov_a.get("limit_num")  # None = 无此渠道
-            agency_text = ov_a.get("limit_text") or "—"
-            agency_note = ov_a.get("note")
-
-        # 直销优先级：公告分渠道解析 > 手动覆盖 > 默认同代销。
-        # 手动覆盖只作兜底：公告能解析出分渠道限额时以公告为准，
-        # 这样覆盖值过期后不会一直挡住新的公告数；公告解析不出时
-        # （如天弘 D 类）才用覆盖值。
-        ch = notice.get("channel_limits") or {}
-        ch_direct, ch_default, ch_direct_any = ch.get("direct"), ch.get("default"), ch.get("direct_any")
-        if (agency_num == 0 or agency_num_raw == 0) and not ch_direct:
-            # 暂停：代销暂停时直销同为暂停，不再输出“渠道有差异(见公告)”
-            direct_num, direct_text = 0, "暂停申购"
-            direct_source, direct_note = "same_as_agency", "代销暂停，直销同为暂停"
-        elif ch_direct:
-            direct_num = ch_direct
-            direct_text = "不限额(见公告)" if direct_num == 999999999 else f"{direct_num:,} 元"
-            direct_source, direct_note = "notice_diff", notice["title"]
-        elif code in direct_overrides:
-            ov = direct_overrides[code]
-            direct_num, direct_text = ov["limit_num"], ov["limit_text"]
-            direct_source, direct_note = "manual", ov.get("note", "已手动校准")
-        elif ch_direct is None and ch_default is not None and ch_direct_any is not None:
-            # 公告分了渠道，但直销条款只列了别的份额（如建信直销 50 元只写 A/C，
-            # D 类不在其中）：本份额直销用公告里的通用限额（如建信 D 类 10 元）
-            direct_num, direct_text = ch_default, f"{ch_default:,} 元"
-            direct_source, direct_note = "notice_diff", notice["title"]
-        else:
-            if agency_num is None:
-                # 代销渠道不存在：天天基金的单个数其实是直销限额，
-                # 直销直接用原始值，不写“同代销”
-                direct_num, direct_text = agency_num_raw, agency_text_raw
-                direct_source, direct_note = "manual", agency_note or "该份额无代销渠道，限额为直销限额"
-            else:
-                direct_num, direct_text = agency_num, agency_text
-                direct_source, direct_note = "same_as_agency", "未见渠道区分公告，默认同代销"
-
-        cur_pair = {"agency": agency_text, "direct": direct_text}
-        new_limits[code] = cur_pair
-        if prev_limits:
-            old_pair = prev_limits.get(code)
-            if old_pair:
-                if old_pair.get("agency") != agency_text:
-                    changes.append({"code": code, "name": name, "channel": "代销", "old": old_pair.get("agency"), "new": agency_text})
-                if old_pair.get("direct") != direct_text:
-                    changes.append({"code": code, "name": name, "channel": "直销", "old": old_pair.get("direct"), "new": direct_text})
-
         y1_val = safe_float(row.get("近1年"), 2)
         daily_chg = safe_float(row.get("日增长率"), 2) if "日增长率" in row else None
         scale_val = fee_info.get("scale")
-        pz_1y, pz_scale, pz_nav_map, pz_scale_pts = fetch_pingzhong_history(code, max_nav_days=FUND_HISTORY_DAYS)
         if y1_val is None:
             y1_val = pz_1y
         if scale_val is None:
             scale_val = pz_scale
 
+        agency_num = quota["agency_limit_num"]
+        direct_num = quota["direct_limit_num"]
         norm_a = agency_num if isinstance(agency_num, (int, float)) and agency_num > 0 else 0
         norm_d = direct_num if isinstance(direct_num, (int, float)) and direct_num > 0 else 0
         max_quota_val = int(max(norm_a, norm_d))
@@ -1061,20 +1360,20 @@ def main():
         first_year_cost = round(purchase_fee + mgmt_custody_fee + service_fee, 4)
 
         record = {
-            "code": code, "name": name, "share_class": share_class, "status": status_str,
-            "agency_limit_text": agency_text, "agency_limit_num": agency_num,
-            "agency_note": agency_note,
-            "direct_limit_text": direct_text, "direct_limit_num": direct_num,
-            "direct_source": direct_source, "direct_note": direct_note,
+            "code": code, "name": name, "share_class": share_class, "status": quota["status"],
+            "agency_limit_text": quota["agency_limit_text"], "agency_limit_num": agency_num,
+            "agency_note": quota["agency_note"],
+            "direct_limit_text": quota["direct_limit_text"], "direct_limit_num": direct_num,
+            "direct_source": quota["direct_source"], "direct_note": quota["direct_note"],
             "return_1y": y1_val, "daily_chg": daily_chg, "scale": scale_val,
             "mgmt_fee": mgmt_fee, "custody_fee": custody_fee,
             "mgmt_custody_fee": mgmt_custody_fee, "purchase_fee": purchase_fee,
             "purchase_fee_orig": purchase_fee_orig, "service_fee": service_fee,
             "first_year_cost": first_year_cost,
-            "nav_date": str(row["日期"]) if pd.notna(row["日期"]) else "",
-            "notice_title": notice["title"], "notice_date": notice["date"],
-            "effective_date": eff_date, "resume_date": res_date,
-            "notice_schedule": notice_schedule,
+            "nav_date": nav_date_str,
+            "notice_title": quota["notice_title"], "notice_date": quota["notice_date"],
+            "effective_date": quota["effective_date"], "resume_date": quota["resume_date"],
+            "notice_schedule": quota["notice_schedule"],
             "notice_url": f"https://fundf10.eastmoney.com/jjgg_{code}_5.html"
         }
         (nasdaq_list if category == "nasdaq" else sp500_list).append(record)
@@ -1090,9 +1389,10 @@ def main():
     etf_list, etf_history, us_overnight_meta = fetch_etf_list(fees_cache, today_utc, now_dt=today_utc)
     active_top5 = build_active_top5(purchase_df, rank_df)
 
-    # 先原子落盘数据与缓存，再发送 Bark 推送（避免写文件失败导致重复告警或页面数据滞后）
+    # 原子落盘数据与缓存（推送已统一交由 Cloudflare Pages Functions /api/cron 负责）
+    fees_cache.pop("__last_limits__", None)
     fees_cache["__notices__"] = notices_cache
-    fees_cache["__last_limits__"] = new_limits
+    fees_cache["__notice_meta__"] = notice_meta_cache
     fees_cache["__normal_limits__"] = normal_limits
     write_json_atomic(CACHE_FILE, fees_cache, compact=False)
 
@@ -1108,15 +1408,6 @@ def main():
         "active_top5": active_top5
     }
     write_json_atomic(OUTPUT_FILE, output, compact=True)
-
-    dedup_changes = []
-    seen_changes = set()
-    for c in changes:
-        k = (c.get("code"), c.get("channel"), c.get("old"), c.get("new"))
-        if k not in seen_changes:
-            seen_changes.add(k)
-            dedup_changes.append(c)
-    send_bark_quota_alert(dedup_changes, now_bj)
     return True
 
 

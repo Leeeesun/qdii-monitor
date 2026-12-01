@@ -2473,7 +2473,7 @@
     });
 
     const PREF_KEY = "qdii_user_prefs_v2";
-    const DEFAULT_BARK = "https://bark.youranzi.de/3cdh5mj7wiRryZWuPAf84u";
+    const DEFAULT_BARK = "";
     const DEFAULT_TPLS = {
       quota: "检测到 {count} 项额度变动：\n{details}",
       etf_premium: "发现 {count} 只场内 ETF 溢价偏高：\n{details}",
@@ -2641,6 +2641,10 @@
 
     document.getElementById("testBarkBtn").addEventListener("click", async () => {
       const barkUrl = (document.getElementById("cfgBarkUrl").value.trim() || DEFAULT_BARK).replace(/\/+$/, "");
+      if (!barkUrl) {
+        showToast("请先填写 Bark 推送链接", "warn");
+        return;
+      }
       const tpl = document.getElementById("tplQuota").value.trim() || DEFAULT_TPLS.quota;
       const preview = tpl
         .replace("{count}", "2")

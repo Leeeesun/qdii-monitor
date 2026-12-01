@@ -41,9 +41,11 @@
 ├── index.html                  # 单文件前端应用（HTML + CSS + JS + 矢量 SVG）
 ├── functions/
 │   └── api/
-│       └── auth.js             # Cloudflare Pages Function（认证、Passkey、云端同步、邀请码管理）
+│       ├── auth.js             # Cloudflare Pages Function（认证、Passkey、云端同步、邀请码管理）
+│       ├── settings.js         # 推送配置读写与外部调度中心同步
+│       └── cron.js             # 定时触发额度/溢价/美股日报 Bark 推送
 ├── scripts/
-│   └── fetch_funds.py          # 数据抓取与 Bark 定时推送脚本
+│   └── fetch_funds.py          # 基金额度、费率与场内 ETF 数据抓取脚本（不负责 Bark 推送）
 └── data/                       # 静态行情与基金数据 JSON（由脚本定时生成）
     └── *.json
 ```
@@ -78,9 +80,11 @@
 * **缓存资格**：符合缓存条件
 * **边缘 TTL**：忽略缓存控制标头，使用此 TTL -> `3600` 秒（1 小时）
 * **缓存密钥（可选）**：勾选「忽略查询字符串」以提升边缘缓存命中率
+* **说明**：`/api/cron` 会优先通过 Cloudflare Pages `env.ASSETS.fetch` 直读当前部署静态资产，不受上述边缘缓存 TTL 影响；如未部署在 Pages 上，建议在缓存规则中排除 `/data/funds.json` 或调短其 TTL。
 
 ### 5. 数据自动更新与推送
-通过 GitHub Actions 或定时任务运行 `scripts/fetch_funds.py`，定期抓取最新基金额度、场内 ETF 溢价及美股情绪数据并提交至 `data/` 目录，同时按配置触发 Bark 推送通知。
+* **数据抓取**：通过外部调度中心触发 GitHub Actions 运行 `scripts/fetch_funds.py`，定期抓取最新基金额度、费率与场内 ETF 溢价并提交至 `data/` 目录（`fetch_funds.py` 仅负责抓取落盘，不触发 Bark 推送）。
+* **Bark 推送**：在网页端个人中心「BARK 推送管理」配置自己的 Bark 推送链接（公开仓库不内置默认 Bark Key）并保存至 KV，由外部调度中心按计划调用 Cloudflare Pages Function `/api/cron` 统一推送。建议数据抓取任务比每日 09:30 的额度推送早至少 15 分钟。
 
 ---
 
