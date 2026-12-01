@@ -38,6 +38,9 @@ jobs:
           if [ -f data/etf_history.json ]; then
             git add data/etf_history.json
           fi
+          if [ -f data/fund_history.json ]; then
+            git add data/fund_history.json
+          fi
           if git diff --staged --quiet; then
             echo "No changes to commit."
           else
