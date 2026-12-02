@@ -3123,8 +3123,8 @@
       }
       // 仅作预取提示（不绕过服务端鉴权）：与 /api/auth 并行预拉静态数据，消除串行等待
       if (hasLikelyValidToken(token)) {
-        state.prefetchedMarket = fetchJsonWithRetry("./data/market.json?nc=1", { cache: "no-cache" }, { retries: 2, timeoutMs: 12000 }).catch(() => null);
-        state.prefetchedFunds = fetchJsonWithRetry("./data/funds.json?nc=1", { cache: "no-cache" }, { retries: 2, timeoutMs: 12000 }).catch(() => null);
+        state.prefetchedMarket = fetchJsonWithRetry("./data/market.json", { cache: "no-cache" }, { retries: 2, timeoutMs: 12000 }).catch(() => null);
+        state.prefetchedFunds = fetchJsonWithRetry("./data/funds.json", { cache: "no-cache" }, { retries: 2, timeoutMs: 12000 }).catch(() => null);
       }
       let lastNetworkErr = false;
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -3635,7 +3635,7 @@
     function ensureFullEtfHistoryLoaded() {
       if (state.etfFullHistory) return Promise.resolve(state.etfFullHistory);
       if (!state.etfFullHistoryPromise) {
-        state.etfFullHistoryPromise = fetchJsonWithRetry("./data/etf_history.json?nc=1", { cache: "no-cache" }, { retries: 1, timeoutMs: 12000 })
+        state.etfFullHistoryPromise = fetchJsonWithRetry("./data/etf_history.json", { cache: "no-cache" }, { retries: 1, timeoutMs: 12000 })
           .then((data) => {
             state.etfFullHistory = (data && typeof data === "object") ? data : {};
             return state.etfFullHistory;
@@ -4088,7 +4088,7 @@
     function ensureFundHistoryLoaded() {
       if (state.fundHistory !== null) return Promise.resolve(state.fundHistory);
       if (!state.fundHistoryPromise) {
-        state.fundHistoryPromise = fetchJsonWithRetry("./data/fund_history.json?nc=1", { cache: "no-cache" }, { retries: 1, timeoutMs: 12000 })
+        state.fundHistoryPromise = fetchJsonWithRetry("./data/fund_history.json", { cache: "no-cache" }, { retries: 1, timeoutMs: 12000 })
           .then((data) => {
             state.fundHistory = (data && typeof data === "object") ? data : {};
             return state.fundHistory;
@@ -4994,7 +4994,7 @@
         let json = state.prefetchedFunds ? await state.prefetchedFunds : null;
         state.prefetchedFunds = null;
         if (!json) {
-          json = await fetchJsonWithRetry("./data/funds.json?nc=1", { cache: "no-cache" }, { retries: 2, timeoutMs: 12000 });
+          json = await fetchJsonWithRetry("./data/funds.json", { cache: "no-cache" }, { retries: 2, timeoutMs: 12000 });
         }
         if (!json || typeof json !== "object") throw new Error("invalid funds json");
         state.raw = {
@@ -5116,7 +5116,7 @@
         let m = state.prefetchedMarket ? await state.prefetchedMarket : null;
         state.prefetchedMarket = null;
         if (!m) {
-          m = await fetchJsonWithRetry("./data/market.json?nc=1", { cache: "no-cache" }, { retries: 2, timeoutMs: 12000 });
+          m = await fetchJsonWithRetry("./data/market.json", { cache: "no-cache" }, { retries: 2, timeoutMs: 12000 });
         }
         if (!m || typeof m !== "object") throw new Error("invalid market json");
         state.market = m;
