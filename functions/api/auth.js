@@ -47,6 +47,25 @@ async function hashPassword(password, salt) {
   return toHex(await sha256(`${salt}:${password}`));
 }
 
+// 兼容安全修复升级后的 PBKDF2 哈希（pbkdf2_sha256$迭代次数$salt_hex$hash_hex）。
+// 旧版只认单次 SHA-256，升级后的记录用旧版验不过；这里做兼容校验，不改写存储。
+async function verifyPasswordCompat(password, record) {
+  if (!record || typeof record.hash !== "string" || !record.hash) return false;
+  if (record.hash.startsWith("pbkdf2_sha256$")) {
+    const parts = record.hash.split("$");
+    if (parts.length !== 4) return false;
+    const iterations = Number(parts[1]);
+    const saltBytes = hexToBytes(parts[2]);
+    const expectedBytes = hexToBytes(parts[3]);
+    if (!Number.isInteger(iterations) || iterations < 1 || !saltBytes || saltBytes.length < 16 || !expectedBytes || expectedBytes.length !== 32) return false;
+    const keyMaterial = await crypto.subtle.importKey("raw", encoder.encode(String(password)), "PBKDF2", false, ["deriveBits"]);
+    const derived = new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: saltBytes, iterations }, keyMaterial, 256));
+    return bytesEqual(derived, expectedBytes);
+  }
+  if (!record.salt) return false;
+  return (await hashPassword(password, record.salt)) === record.hash;
+}
+
 async function signToken(payload, secret) {
   const body = toBase64Url(JSON.stringify(payload));
   const key = await crypto.subtle.importKey(
@@ -294,8 +313,7 @@ export async function onRequestPost(context) {
     if (!recordRaw) return jsonRes({ ok: false, message: "账号不存在或密码错误" }, 401);
     const record = safeJsonParse(recordRaw, null);
     if (!record || !record.salt || !record.hash) return jsonRes({ ok: false, message: "账号不存在或密码错误" }, 401);
-    const hash = await hashPassword(password, record.salt);
-    if (hash !== record.hash) return jsonRes({ ok: false, message: "账号不存在或密码错误" }, 401);
+    if (!(await verifyPasswordCompat(password, record))) return jsonRes({ ok: false, message: "账号不存在或密码错误" }, 401);
 
     const role = isSuperAdmin(record.username, env) ? "admin" : "user";
     if (record.role !== role) {
@@ -649,8 +667,7 @@ export async function onRequestPost(context) {
     const uRaw = await env.AUTH_KV.get(uKey);
     const uRec = safeJsonParse(uRaw, null);
     if (!uRec || !uRec.salt || !uRec.hash) return jsonRes({ ok: false, message: "用户记录不存在" }, 404);
-    const oldHash = await hashPassword(oldPass, uRec.salt);
-    if (oldHash !== uRec.hash) {
+    if (!(await verifyPasswordCompat(oldPass, uRec))) {
       return jsonRes({ ok: false, message: "当前密码不正确" }, 401);
     }
     const newSalt = toHex(crypto.getRandomValues(new Uint8Array(8)));
