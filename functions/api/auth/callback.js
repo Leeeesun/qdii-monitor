@@ -1,41 +1,28 @@
+import {
+  SESSION_MAX_AGE_SECONDS,
+  SSO_ADMIN_USERNAME,
+  buildSessionCookie,
+  constantTimeStringEqual,
+  isSuperAdmin,
+  parseCookies,
+  safeJsonParse,
+  signToken
+} from "../../../lib/security.js";
+
 const OAUTH_TOKEN_URL = "https://auth.youranzi.de/oauth/token";
 const OAUTH_USER_URL = "https://auth.youranzi.de/api/user";
 const OAUTH_CLIENT_ID = "qdii";
-const encoder = new TextEncoder();
-
-function toHex(buffer) {
-  return [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function toBase64Url(str) {
-  const bytes = encoder.encode(str);
-  let bin = "";
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-async function signToken(payload, secret) {
-  const body = toBase64Url(JSON.stringify(payload));
-  const key = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"]
-  );
-  const sig = await crypto.subtle.sign("HMAC", key, encoder.encode(body));
-  return `${body}.${toHex(sig)}`;
-}
 
 function redirectErr(origin, code) {
-  return new Response(null, {
-    status: 302,
-    headers: {
-      Location: `${origin}/#oauth_error=${encodeURIComponent(code)}`,
-      "Set-Cookie": "qdii_oauth_state=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0",
-      "Cache-Control": "no-store, no-cache, must-revalidate"
-    }
+  const headers = new Headers({
+    Location: `${origin}/#oauth_error=${encodeURIComponent(code)}`,
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin"
   });
+  headers.append("Set-Cookie", "qdii_oauth_state=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0");
+  headers.append("Set-Cookie", "qdii_oauth_verifier=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0");
+  return new Response(null, { status: 302, headers });
 }
 
 export async function onRequestGet(context) {
@@ -48,16 +35,15 @@ export async function onRequestGet(context) {
 
   const code = url.searchParams.get("code") || "";
   const state = url.searchParams.get("state") || "";
-  const cookie = request.headers.get("Cookie") || "";
-  const m = cookie.match(/(?:^|;\s*)qdii_oauth_state=([^;]+)/);
-  let savedState = "";
-  if (m) {
-    try { savedState = decodeURIComponent(m[1]); } catch { savedState = ""; }
-  }
-  if (!code || !state || !savedState || state !== savedState) {
+  const cookies = parseCookies(request);
+  const savedState = cookies.get("qdii_oauth_state") || "";
+  const savedVerifier = cookies.get("qdii_oauth_verifier") || "";
+
+  if (!code || !state || !savedState || !savedVerifier || !(await constantTimeStringEqual(state, savedState))) {
     return redirectErr(url.origin, "invalid_state");
   }
 
+  const redirectUri = `${url.origin}/api/auth/callback`;
   let accessToken = "";
   try {
     const tokenRes = await fetch(OAUTH_TOKEN_URL, {
@@ -66,7 +52,9 @@ export async function onRequestGet(context) {
       body: JSON.stringify({
         client_id: OAUTH_CLIENT_ID,
         client_secret: env.OAUTH_CLIENT_SECRET,
-        code
+        code,
+        redirect_uri: redirectUri,
+        code_verifier: savedVerifier
       }),
       signal: AbortSignal.timeout(10000)
     });
@@ -95,19 +83,57 @@ export async function onRequestGet(context) {
     return redirectErr(url.origin, "unauthorized_user");
   }
 
-  // 未配置 JWT_SECRET 时拒绝签发 token（fail closed），不回退到硬编码默认值
-  const secret = env.JWT_SECRET || "";
+  // 未配置 JWT_SECRET 时拒绝签发 token（fail closed）
+  const secret = String(env.JWT_SECRET || "");
   if (!secret) return redirectErr(url.origin, "missing_jwt_secret");
-  const exp = Date.now() + 30 * 24 * 60 * 60 * 1000;
-  const user = { username: "Lesun", role: "admin", exp };
-  const token = await signToken(user, secret);
 
-  return new Response(null, {
-    status: 302,
-    headers: {
-      Location: `${url.origin}/#oauth_token=${encodeURIComponent(token)}`,
-      "Set-Cookie": "qdii_oauth_state=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0",
-      "Cache-Control": "no-store, no-cache, must-revalidate"
-    }
+  // H4 & M4: 由环境变量 ADMIN_USERS 判定超管角色，并在 AUTH_KV 建立/维护最小 SSO 账号记录以支持 token_version 吊销与隔离
+  const role = isSuperAdmin(SSO_ADMIN_USERNAME, env) ? "admin" : "user";
+  let tokenVersion = 1;
+  if (env.AUTH_KV) {
+    const uKey = `user:${SSO_ADMIN_USERNAME.toLowerCase()}`;
+    const rawExisting = safeJsonParse(await env.AUTH_KV.get(uKey), null);
+    const existing =
+      rawExisting && typeof rawExisting === "object" && !Array.isArray(rawExisting) ? rawExisting : null;
+    const nowIso = new Date().toISOString();
+    const isLegacyLocal = Boolean(existing && (existing.auth_type === "local" || existing.hash));
+    const baseTv =
+      existing && typeof existing.token_version === "number" && Number.isInteger(existing.token_version)
+        ? existing.token_version
+        : 1;
+    // 若历史存在同名本地账密记录，切换为 SSO 时递增 token_version 并清空本地绑定凭据，避免旧会话/密钥残留
+    tokenVersion = isLegacyLocal ? baseTv + 1 : baseTv;
+    const nextRec = {
+      ...(existing || {}),
+      username: SSO_ADMIN_USERNAME,
+      role,
+      auth_type: "sso",
+      token_version: tokenVersion,
+      passkeys: isLegacyLocal ? [] : (Array.isArray(existing?.passkeys) ? existing.passkeys : []),
+      created_at: existing?.created_at || nowIso
+    };
+    // SSO 账号不保留本地密码哈希，彻底隔离本地账密登录
+    delete nextRec.salt;
+    delete nextRec.hash;
+    await env.AUTH_KV.put(uKey, JSON.stringify(nextRec));
+  }
+
+  const exp = Date.now() + SESSION_MAX_AGE_SECONDS * 1000;
+  const token = await signToken(
+    { username: SSO_ADMIN_USERNAME, role, tv: tokenVersion, auth_type: "sso", exp },
+    secret
+  );
+
+  // M4: 直接通过 HttpOnly Secure SameSite=Lax Cookie 下发会话，不再经 URL Fragment 传 Token
+  const headers = new Headers({
+    Location: `${url.origin}/#home`,
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin"
   });
+  headers.append("Set-Cookie", "qdii_oauth_state=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0");
+  headers.append("Set-Cookie", "qdii_oauth_verifier=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0");
+  headers.append("Set-Cookie", buildSessionCookie(token, SESSION_MAX_AGE_SECONDS));
+
+  return new Response(null, { status: 302, headers });
 }
