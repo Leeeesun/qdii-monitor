@@ -82,6 +82,8 @@
 * **缓存密钥（可选）**：勾选「忽略查询字符串」以提升边缘缓存命中率
 * **说明**：`/api/cron` 会优先通过 Cloudflare Pages `env.ASSETS.fetch` 直读当前部署静态资产，不受上述边缘缓存 TTL 影响；如未部署在 Pages 上，建议在缓存规则中排除 `/data/funds.json` 或调短其 TTL。
 
+前端数据请求已统一带 `?nc=1` 参数，因此不再命中该规则的无参匹配；规则仍对不带参数的历史请求生效；如控制台规则改为按 `URI Path` 匹配或勾选「忽略查询字符串」，需重新评估。
+
 ### 5. 数据自动更新与推送
 * **数据抓取**：通过外部调度中心触发 GitHub Actions 运行 `scripts/fetch_funds.py`，定期抓取最新基金额度、费率与场内 ETF 溢价并提交至 `data/` 目录（`fetch_funds.py` 仅负责抓取落盘，不触发 Bark 推送）。
 * **Bark 推送**：在网页端个人中心「BARK 推送管理」配置自己的 Bark 推送链接（公开仓库不内置默认 Bark Key）并保存至 KV，由外部调度中心按计划调用 Cloudflare Pages Function `/api/cron` 统一推送。建议数据抓取任务比每日 09:30 的额度推送早至少 15 分钟。
