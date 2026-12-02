@@ -1,9 +1,3 @@
-import {
-  apiJson,
-  constantTimeStringEqual,
-  validateBarkUrl
-} from "../../lib/security.js";
-
 const DEFAULT_QUOTA_TPL = "检测到 {count} 项额度变动：\n{details}";
 const DEFAULT_SITE_URL = "https://qdii.youranzi.de/";
 const SNAPSHOT_TTL_MS = 7 * 24 * 3600 * 1000;
@@ -15,24 +9,14 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function safeClickUrl(raw) {
-  const s = String(raw || "").trim();
-  if (!s) return DEFAULT_SITE_URL;
-  try {
-    const u = new URL(s);
-    if (u.protocol === "https:" || u.protocol === "http:") return u.href;
-  } catch {}
-  return DEFAULT_SITE_URL;
-}
-
-function resolveBarkEndpoint(settings, env) {
+function resolveBarkEndpoint(settings) {
   const rawBase = (String(settings?.barkUrl || "").trim() || "https://api.day.app").replace(/\/+$/, "");
-  // M5: 推送前再次强制校验 https 与 Bark 主机白名单，防 SSRF
-  const check = validateBarkUrl(rawBase, env);
-  if (!check.ok) {
-    throw new Error(check.message || "Bark 推送地址不在白名单内");
+  let u;
+  try {
+    u = new URL(rawBase);
+  } catch {
+    throw new Error("Bark 推送地址格式无效");
   }
-  const u = new URL(check.url);
   const parts = u.pathname.split("/").filter(Boolean);
   const pathKey = parts.length >= 1 && parts[0].toLowerCase() !== "push" ? parts[0] : "";
   const cfgKey = String(settings?.barkKey || "").trim();
@@ -46,10 +30,10 @@ function resolveBarkEndpoint(settings, env) {
   };
 }
 
-async function sendBark(settings, title, body, opts = {}, env = {}) {
-  const { endpoint, deviceKey } = resolveBarkEndpoint(settings, env);
+async function sendBark(settings, title, body, opts = {}) {
+  const { endpoint, deviceKey } = resolveBarkEndpoint(settings);
   const retryDelays = Array.isArray(opts.retryDelays) ? opts.retryDelays : BARK_RETRY_DELAYS_MS;
-  const clickUrl = safeClickUrl(opts.url || settings?.siteUrl || DEFAULT_SITE_URL);
+  const clickUrl = String(opts.url || settings?.siteUrl || DEFAULT_SITE_URL).trim() || DEFAULT_SITE_URL;
   const payload = JSON.stringify({
     device_key: deviceKey,
     title,
@@ -190,30 +174,29 @@ async function sha256Hex(str) {
 }
 
 export async function onRequestPost({ request, env }) {
-  // M6: 调度回调专用密钥 CRON_CALLBACK_SECRET，缺失时 fail-closed，恒定时间比对
-  const secret = String(env.CRON_CALLBACK_SECRET || "").trim();
+  const secret = String(env.INTERNAL_SECRET || "").trim();
   const auth = request.headers.get("Authorization") || "";
-  if (!secret || !(await constantTimeStringEqual(auth, `Bearer ${secret}`))) {
-    return apiJson({ ok: false, msg: "Unauthorized" }, 401);
+  if (!secret || auth !== `Bearer ${secret}`) {
+    return Response.json({ ok: false, msg: "Unauthorized" }, { status: 401 });
   }
   if (!env.AUTH_KV) {
-    return apiJson({ ok: false, msg: "未绑定 AUTH_KV" }, 500);
+    return Response.json({ ok: false, msg: "未绑定 AUTH_KV" }, { status: 500 });
   }
 
   const payload = await request.json().catch(() => ({}));
   const taskId = payload.taskId || "qdii-push-quota";
   const rawSettings = await env.AUTH_KV.get("push_settings");
   if (!rawSettings) {
-    return apiJson({ ok: true, msg: "尚未在网页端保存推送配置，跳过" });
+    return Response.json({ ok: true, msg: "尚未在网页端保存推送配置，跳过" });
   }
   let settings;
   try {
     settings = JSON.parse(rawSettings);
   } catch {
-    return apiJson({ ok: false, msg: "push_settings 配置格式损坏" }, 500);
+    return Response.json({ ok: false, msg: "push_settings 配置格式损坏" }, { status: 500 });
   }
   if (!settings || typeof settings !== "object") {
-    return apiJson({ ok: false, msg: "push_settings 配置无效" }, 500);
+    return Response.json({ ok: false, msg: "push_settings 配置无效" }, { status: 500 });
   }
   const origin = new URL(request.url).origin;
 
@@ -221,7 +204,7 @@ export async function onRequestPost({ request, env }) {
     // 1. 额度变化检查（读取 data.nasdaq + data.sp500 中的 agency_limit_text / direct_limit_text）
     if (taskId === "qdii-push-quota") {
       if (settings.quotaEnabled === false) {
-        return apiJson({ ok: true, msg: "额度变化提醒已关闭，跳过" });
+        return Response.json({ ok: true, msg: "额度变化提醒已关闭，跳过" });
       }
       const data = await fetchStaticJson(env, origin, "/data/funds.json");
       const nowMs = Date.now();
@@ -235,8 +218,8 @@ export async function onRequestPost({ request, env }) {
       const offFunds = Array.isArray(data)
         ? data
         : [
-            ...(Array.isArray(data?.nasdaq) ? data.nasdaq.map((x) => ({ ...x, _pool: "纳指" })) : []),
-            ...(Array.isArray(data?.sp500) ? data.sp500.map((x) => ({ ...x, _pool: "标普" })) : []),
+            ...(Array.isArray(data?.nasdaq) ? data.nasdaq.map(x => ({ ...x, _pool: "纳指" })) : []),
+            ...(Array.isArray(data?.sp500) ? data.sp500.map(x => ({ ...x, _pool: "标普" })) : []),
             ...(Array.isArray(data?.funds) ? data.funds : []),
             ...(Array.isArray(data?.list) ? data.list : [])
           ];
@@ -296,21 +279,18 @@ export async function onRequestPost({ request, env }) {
       }
 
       if (!Object.keys(currMap).length) {
-        return apiJson({ ok: true, msg: `funds.json 无有效基金数据，跳过${freshnessWarn}` });
+        return Response.json({ ok: true, msg: `funds.json 无有效基金数据，跳过${freshnessWarn}` });
       }
 
       const nextMap = mergeQuotaSnapshot(prevMap, currMap, nowMs);
 
       if (!prevMap) {
         await env.AUTH_KV.put("snapshot_quota", JSON.stringify(nextMap));
-        return apiJson({
-          ok: true,
-          msg: `首次初始化额度快照（共 ${Object.keys(currMap).length} 只基金），下次起监测变动${freshnessWarn}`
-        });
+        return Response.json({ ok: true, msg: `首次初始化额度快照（共 ${Object.keys(currMap).length} 只基金），下次起监测变动${freshnessWarn}` });
       }
       if (!changes.length) {
         await env.AUTH_KV.put("snapshot_quota", JSON.stringify(nextMap));
-        return apiJson({ ok: true, msg: `本次检查无额度变化，未推送${freshnessWarn}` });
+        return Response.json({ ok: true, msg: `本次检查无额度变化，未推送${freshnessWarn}` });
       }
 
       // 短期防重：基于 updated_at + 变动明细哈希写短期标记，防 KV 最终一致性窗口内重试双推
@@ -318,25 +298,23 @@ export async function onRequestPost({ request, env }) {
       const dedupKey = `dedup_quota:${dedupHash.slice(0, 24)}`;
       const dupMarker = await env.AUTH_KV.get(dedupKey);
       if (dupMarker) {
-        return apiJson({ ok: true, msg: `短期内已推送相同变动，防重跳过${freshnessWarn}` });
+        return Response.json({ ok: true, msg: `短期内已推送相同变动，防重跳过${freshnessWarn}` });
       }
 
-      const details =
-        changes.slice(0, 12).join("\n") +
-        (changes.length > 12 ? `\n...另有 ${changes.length - 12} 项变化，请打开监控台查看` : "");
+      const details = changes.slice(0, 12).join("\n") + (changes.length > 12 ? `\n...另有 ${changes.length - 12} 项变化，请打开监控台查看` : "");
       const content = renderQuotaTemplate(settings.quotaTemplate, changes.length, details);
-      await sendBark(settings, `QDII 限额变化提醒（${changes.length}项）`, content, {}, env);
+      await sendBark(settings, `QDII 限额变化提醒（${changes.length}项）`, content);
       await env.AUTH_KV.put(dedupKey, JSON.stringify({ updatedAt: data?.updated_at || "", sentAt: nowIso }), {
         expirationTtl: DEDUP_TTL_SECONDS
       });
       await env.AUTH_KV.put("snapshot_quota", JSON.stringify(nextMap));
-      return apiJson({ ok: true, msg: `已推送 Bark：${changes.length} 项额度变动${freshnessWarn}` });
+      return Response.json({ ok: true, msg: `已推送 Bark：${changes.length} 项额度变动${freshnessWarn}` });
     }
 
     // 2. 场内高溢价检查（优先以 dynamic_premium 为准，夜盘修正生效时展示动静态对比与数据源）
     if (taskId === "qdii-push-premium") {
       if (settings.premiumEnabled === false) {
-        return apiJson({ ok: true, msg: "场内高溢价提醒已关闭，跳过" });
+        return Response.json({ ok: true, msg: "场内高溢价提醒已关闭，跳过" });
       }
       const threshold = Number(settings.premiumThreshold ?? 3);
       const data = await fetchStaticJson(env, origin, "/data/funds.json");
@@ -363,20 +341,20 @@ export async function onRequestPost({ request, env }) {
       }
 
       if (!alerts.length) {
-        return apiJson({ ok: true, msg: `无溢价 ≥ ${threshold}% 的场内 ETF，未推送` });
+        return Response.json({ ok: true, msg: `无溢价 ≥ ${threshold}% 的场内 ETF，未推送` });
       }
 
       const title = hasOvernight
         ? `QDII 场内高溢价提醒 (≥${threshold}% · 夜盘修正)`
         : `QDII 场内高溢价提醒 (≥${threshold}%)`;
-      await sendBark(settings, title, alerts.slice(0, 12).join("\n"), {}, env);
-      return apiJson({ ok: true, msg: `已推送 Bark：${alerts.length} 只高溢价 ETF` });
+      await sendBark(settings, title, alerts.slice(0, 12).join("\n"));
+      return Response.json({ ok: true, msg: `已推送 Bark：${alerts.length} 只高溢价 ETF` });
     }
 
     // 3. 美股收盘播报（从 market.json 的 summary / sentiment / commentary 拼装可读摘要）
     if (taskId === "qdii-push-market") {
       if (settings.marketEnabled === false) {
-        return apiJson({ ok: true, msg: "美股收盘播报已关闭，跳过" });
+        return Response.json({ ok: true, msg: "美股收盘播报已关闭，跳过" });
       }
       const m = await fetchStaticJson(env, origin, "/data/market.json");
       if (!m || typeof m !== "object") throw new Error("market.json 数据格式无效");
@@ -406,12 +384,12 @@ export async function onRequestPost({ request, env }) {
         ? parts.join(" · ")
         : (typeof m.summary === "string" ? m.summary : (m.text || `标普/纳指数据已更新 (${m.trade_date || m.date || "今日"})`));
 
-      await sendBark(settings, "美股大盘与情绪日报", String(summaryText).slice(0, 450), {}, env);
-      return apiJson({ ok: true, msg: "已推送 Bark：美股收盘日报" });
+      await sendBark(settings, "美股大盘与情绪日报", String(summaryText).slice(0, 450));
+      return Response.json({ ok: true, msg: "已推送 Bark：美股收盘日报" });
     }
 
-    return apiJson({ ok: false, msg: `未知任务 ID: ${taskId}` }, 400);
+    return Response.json({ ok: false, msg: `未知任务 ID: ${taskId}` }, { status: 400 });
   } catch (e) {
-    return apiJson({ ok: false, msg: String(e?.message || e) }, 500);
+    return Response.json({ ok: false, msg: String(e?.message || e) }, { status: 500 });
   }
 }

@@ -26,7 +26,7 @@ function makeEnv(fundsPayload, snapshotQuota) {
   });
 
   return {
-    CRON_CALLBACK_SECRET: "test-secret",
+    INTERNAL_SECRET: "test-secret",
     AUTH_KV: kv,
     ASSETS: {
       async fetch(req) {

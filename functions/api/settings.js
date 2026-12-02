@@ -1,13 +1,3 @@
-import {
-  apiJson,
-  getAuthedContext,
-  maskBarkUrl,
-  maskSecretSegment,
-  safeJsonParse,
-  validateBarkUrl,
-  validateSiteOrigin
-} from "../../lib/security.js";
-
 const TASK_DEFS = {
   "qdii-push-quota": {
     name: "QDII 推送 - 额度变化",
@@ -32,11 +22,83 @@ const TASK_DEFS = {
   }
 };
 
-// 推送配置涉及 Bark 密钥与调度中心任务，必须是已登录的超级管理员才能读写。
+const encoder = new TextEncoder();
+
+function bytesToBase64Url(bytes) {
+  let bin = "";
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  for (let i = 0; i < arr.length; i++) bin += String.fromCharCode(arr[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function base64UrlToBytes(b64) {
+  const pad = b64.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (b64.length % 4)) % 4);
+  const bin = atob(pad);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+function fromBase64Url(b64) {
+  return new TextDecoder().decode(base64UrlToBytes(b64));
+}
+
+function hexToBytes(hex) {
+  if (typeof hex !== "string" || hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) return null;
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+function bytesEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
+async function verifyToken(token, secret) {
+  if (!token || !token.includes(".")) return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  const sigBytes = hexToBytes(sig);
+  if (!sigBytes) return null;
+  const key = await crypto.subtle.importKey(
+    "raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
+  );
+  const expected = await crypto.subtle.sign("HMAC", key, encoder.encode(body));
+  if (!bytesEqual(sigBytes, new Uint8Array(expected))) return null;
+  try {
+    const payload = JSON.parse(fromBase64Url(body));
+    if (!payload.exp || typeof payload.exp !== "number" || Date.now() > payload.exp) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+function isSuperAdmin(username, env) {
+  const u = String(username || "").trim().toLowerCase();
+  if (!u) return false;
+  const extra = String(env.ADMIN_USERS || "lesun")
+    .split(/[,，\s]+/)
+    .map(s => s.trim().toLowerCase())
+    .filter(Boolean);
+  return u === "lesun" || extra.includes(u);
+}
+
+// 推送配置涉及 Bark 密钥与调度中心任务，必须是已登录的管理员才能读写。
+// 未配置 JWT_SECRET 时直接拒绝（fail closed），绝不用硬编码默认值。
 async function getAuthedAdmin(request, env) {
-  const ctx = await getAuthedContext(request, env);
-  if (!ctx || !ctx.user || ctx.user.role !== "admin") return null;
-  return ctx.user;
+  const secret = env.JWT_SECRET || "";
+  if (!secret) return null;
+  const auth = request.headers.get("Authorization") || "";
+  const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  const user = await verifyToken(token, secret);
+  if (!user) return null;
+  if (!isSuperAdmin(user.username, env)) return null;
+  return user;
 }
 
 function parseTimeStr(str, fallbackH, fallbackM) {
@@ -52,27 +114,10 @@ function formatTimeStr(hour, minute) {
   return `${String(hour ?? 9).padStart(2, "0")}:${String(minute ?? 0).padStart(2, "0")}`;
 }
 
-function normalizeTimeInput(raw, fallback) {
-  const m = String(raw || "").trim().match(/^(\d{1,2}):(\d{2})$/);
-  if (!m) return fallback;
-  const h = Math.min(23, Math.max(0, Number(m[1])));
-  const min = Math.min(59, Math.max(0, Number(m[2])));
-  return formatTimeStr(h, min);
-}
-
-function sanitizeTemplate(raw, maxLen = 1000) {
-  if (raw === undefined || raw === null) return "";
-  return String(raw).slice(0, maxLen);
-}
-
 async function fetchHubTasks(env) {
-  const hubSecret = String(env.CRON_HUB_API_SECRET || "").trim();
-  if (!hubSecret) {
-    throw new Error("未配置 CRON_HUB_API_SECRET");
-  }
   const base = (env.CRON_HUB_BASE || "https://cron.youranzi.de").replace(/\/+$/, "");
   const res = await fetch(`${base}/api/internal/tasks?prefix=qdii-push-`, {
-    headers: { Authorization: `Bearer ${hubSecret}` },
+    headers: { Authorization: `Bearer ${env.INTERNAL_SECRET || ""}` },
     signal: AbortSignal.timeout(8000)
   });
   if (!res.ok) return {};
@@ -83,22 +128,19 @@ async function fetchHubTasks(env) {
 }
 
 async function upsertHubTask(env, taskId, payload) {
-  const hubSecret = String(env.CRON_HUB_API_SECRET || "").trim();
-  if (!hubSecret) {
-    throw new Error("未配置 CRON_HUB_API_SECRET");
-  }
   const base = (env.CRON_HUB_BASE || "https://cron.youranzi.de").replace(/\/+$/, "");
   const res = await fetch(`${base}/api/internal/tasks/${encodeURIComponent(taskId)}`, {
     method: "PUT",
     headers: {
-      Authorization: `Bearer ${hubSecret}`,
+      Authorization: `Bearer ${env.INTERNAL_SECRET || ""}`,
       "Content-Type": "application/json"
     },
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(8000)
   });
   if (!res.ok) {
-    throw new Error(`同步 ${taskId} 失败 (${res.status})`);
+    const errText = await res.text();
+    throw new Error(`同步 ${taskId} 失败 (${res.status}): ${errText}`);
   }
   return res.json();
 }
@@ -106,10 +148,10 @@ async function upsertHubTask(env, taskId, payload) {
 export async function onRequestGet({ request, env }) {
   const admin = await getAuthedAdmin(request, env);
   if (!admin) {
-    return apiJson({ ok: false, message: "未登录或无管理员权限" }, 401);
+    return Response.json({ ok: false, message: "未登录或无管理员权限" }, { status: 401 });
   }
   if (!env.AUTH_KV) {
-    return apiJson({ ok: false, message: "未绑定 AUTH_KV" }, 500);
+    return Response.json({ ok: false, message: "未绑定 AUTH_KV" }, { status: 500 });
   }
 
   const raw = await env.AUTH_KV.get("push_settings");
@@ -119,22 +161,20 @@ export async function onRequestGet({ request, env }) {
     premiumThreshold: 3,
     quotaEnabled: false,
     quotaTime: "09:30",
-    quotaTemplate: "",
     premiumEnabled: false,
     premiumTime: "10:00",
-    premiumTemplate: "",
     marketEnabled: false,
-    marketTime: "06:45",
-    marketTemplate: ""
+    marketTime: "06:45"
   };
-  let local = { ...defaultLocal };
+  let local = defaultLocal;
   if (raw) {
-    const parsed = safeJsonParse(raw, null);
-    if (parsed && typeof parsed === "object") local = { ...defaultLocal, ...parsed };
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") local = { ...defaultLocal, ...parsed };
+    } catch {}
   }
 
   // 从调度中心拉取最新时间与开关（以调度中心为唯一数据源）
-  let warning = "";
   try {
     const hubMap = await fetchHubTasks(env);
     if (hubMap["qdii-push-quota"]) {
@@ -152,181 +192,73 @@ export async function onRequestGet({ request, env }) {
       local.marketEnabled = Boolean(t.enabled);
       local.marketTime = formatTimeStr(t.hour, t.minute);
     }
-  } catch {
-    warning = "读取调度中心失败，已显示本地缓存";
+  } catch (e) {
+    return Response.json({ ok: true, settings: local, warning: "读取调度中心失败，已显示本地缓存" });
   }
 
-  // M5: 对已保存的 barkUrl 与 barkKey 脱敏返回，绝不明文回显密钥
-  const maskedSettings = {
-    barkUrl: maskBarkUrl(local.barkUrl),
-    barkKey: maskSecretSegment(local.barkKey),
-    hasBarkUrl: Boolean(String(local.barkUrl || "").trim()),
-    hasBarkKey: Boolean(String(local.barkKey || "").trim()),
-    premiumThreshold: local.premiumThreshold ?? 3,
-    quotaEnabled: Boolean(local.quotaEnabled),
-    quotaTime: local.quotaTime || "09:30",
-    quotaTemplate: local.quotaTemplate || "",
-    premiumEnabled: Boolean(local.premiumEnabled),
-    premiumTime: local.premiumTime || "10:00",
-    premiumTemplate: local.premiumTemplate || "",
-    marketEnabled: Boolean(local.marketEnabled),
-    marketTime: local.marketTime || "06:45",
-    marketTemplate: local.marketTemplate || ""
-  };
-
-  return apiJson(warning ? { ok: true, settings: maskedSettings, warning } : { ok: true, settings: maskedSettings });
+  return Response.json({ ok: true, settings: local });
 }
 
 export async function onRequestPost({ request, env }) {
   const admin = await getAuthedAdmin(request, env);
   if (!admin) {
-    return apiJson({ ok: false, message: "未登录或无管理员权限" }, 401);
+    return Response.json({ ok: false, message: "未登录或无管理员权限" }, { status: 401 });
   }
   if (!env.AUTH_KV) {
-    return apiJson({ ok: false, message: "未绑定 AUTH_KV" }, 500);
+    return Response.json({ ok: false, message: "未绑定 AUTH_KV" }, { status: 500 });
   }
-
-  // M6: 拆分密钥且缺失时 fail-closed
-  const hubSecret = String(env.CRON_HUB_API_SECRET || "").trim();
-  const callbackSecret = String(env.CRON_CALLBACK_SECRET || "").trim();
-  if (!hubSecret) {
-    return apiJson({ ok: false, message: "未配置 CRON_HUB_API_SECRET" }, 500);
+  if (!env.INTERNAL_SECRET) {
+    return Response.json({ ok: false, message: "未配置 INTERNAL_SECRET" }, { status: 500 });
   }
-  if (!callbackSecret) {
-    return apiJson({ ok: false, message: "未配置 CRON_CALLBACK_SECRET" }, 500);
-  }
-
-  // M5: cronUrl 固定由环境变量 SITE_ORIGIN 生成，绝不信任请求 origin
-  const siteCheck = validateSiteOrigin(env.SITE_ORIGIN);
-  if (!siteCheck.ok) {
-    return apiJson({ ok: false, message: siteCheck.message }, 500);
-  }
-  const cronUrl = `${siteCheck.origin}/api/cron`;
 
   let body;
   try {
     body = await request.json();
   } catch {
-    return apiJson({ ok: false, message: "请求格式错误" }, 400);
+    return Response.json({ ok: false, message: "请求格式错误" }, { status: 400 });
   }
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
-    return apiJson({ ok: false, message: "请求体不能为空" }, 400);
+  if (!body || typeof body !== "object") {
+    return Response.json({ ok: false, message: "请求体不能为空" }, { status: 400 });
   }
-
-  // 读取已有配置，以支持前端留空/掩码时保留原有 Bark 凭证
-  const existing = safeJsonParse(await env.AUTH_KV.get("push_settings"), {}) || {};
-
-  // M5: 严格校验 barkUrl（仅允许 https 且主机在白名单内）
-  const rawBarkUrl = typeof body.barkUrl === "string" ? body.barkUrl.trim() : "";
-  let finalBarkUrl = String(existing.barkUrl || "").trim();
-  if (body.clearBarkUrl === true) {
-    finalBarkUrl = "";
-  } else if (rawBarkUrl && !rawBarkUrl.includes("****")) {
-    const check = validateBarkUrl(rawBarkUrl, env);
-    if (!check.ok) {
-      return apiJson({ ok: false, message: check.message }, 400);
-    }
-    finalBarkUrl = check.url;
-  }
-
-  const rawBarkKey = typeof body.barkKey === "string" ? body.barkKey.trim() : "";
-  let finalBarkKey = String(existing.barkKey || "").trim();
-  if (body.clearBarkKey === true) {
-    finalBarkKey = "";
-  } else if (rawBarkKey && !rawBarkKey.includes("****")) {
-    if (rawBarkKey.length > 128 || /\s/.test(rawBarkKey)) {
-      return apiJson({ ok: false, message: "Bark Key 格式无效" }, 400);
-    }
-    finalBarkKey = rawBarkKey;
-  }
-
-  const rawThreshold = body.premiumThreshold !== undefined ? Number(body.premiumThreshold) : Number(existing.premiumThreshold ?? 3);
-  if (!Number.isFinite(rawThreshold) || rawThreshold < 0 || rawThreshold > 100) {
-    return apiJson({ ok: false, message: "溢价阈值需在 0 到 100 之间" }, 400);
-  }
-
-  // 严格白名单字段落库，杜绝任意字段注入
-  const nextSettings = {
-    barkUrl: finalBarkUrl,
-    barkKey: finalBarkKey,
-    siteUrl: `${siteCheck.origin}/`,
-    premiumThreshold: rawThreshold,
-    quotaEnabled: Boolean(body.quotaEnabled),
-    quotaTime: normalizeTimeInput(body.quotaTime, existing.quotaTime || "09:30"),
-    quotaTemplate: sanitizeTemplate(body.quotaTemplate ?? existing.quotaTemplate ?? ""),
-    premiumEnabled: Boolean(body.premiumEnabled),
-    premiumTime: normalizeTimeInput(body.premiumTime, existing.premiumTime || "10:00"),
-    premiumTemplate: sanitizeTemplate(body.premiumTemplate ?? existing.premiumTemplate ?? ""),
-    marketEnabled: Boolean(body.marketEnabled),
-    marketTime: normalizeTimeInput(body.marketTime, existing.marketTime || "06:45"),
-    marketTemplate: sanitizeTemplate(body.marketTemplate ?? existing.marketTemplate ?? "")
-  };
-
-  if (body.staleThresholdHours !== undefined) {
-    const sh = Number(body.staleThresholdHours);
-    if (!Number.isFinite(sh) || sh <= 0 || sh > 168) {
-      return apiJson({ ok: false, message: "staleThresholdHours 无效" }, 400);
-    }
-    nextSettings.staleThresholdHours = sh;
-  } else if (existing.staleThresholdHours !== undefined) {
-    nextSettings.staleThresholdHours = existing.staleThresholdHours;
-  }
-
-  const authHeaderJson = JSON.stringify({ Authorization: `Bearer ${callbackSecret}` });
+  const origin = new URL(request.url).origin;
+  const cronUrl = `${origin}/api/cron`;
+  const authHeaderJson = JSON.stringify({ Authorization: `Bearer ${env.INTERNAL_SECRET}` });
 
   // 1. 业务配置写入 AUTH_KV
-  await env.AUTH_KV.put("push_settings", JSON.stringify(nextSettings));
+  await env.AUTH_KV.put("push_settings", JSON.stringify(body));
 
   // 2. 定时规则与开关同步到 cron.youranzi.de
   const syncList = [
-    { id: "qdii-push-quota", enabled: nextSettings.quotaEnabled, time: nextSettings.quotaTime },
-    { id: "qdii-push-premium", enabled: nextSettings.premiumEnabled, time: nextSettings.premiumTime },
-    { id: "qdii-push-market", enabled: nextSettings.marketEnabled, time: nextSettings.marketTime }
+    { id: "qdii-push-quota", enabled: Boolean(body.quotaEnabled), time: body.quotaTime },
+    { id: "qdii-push-premium", enabled: Boolean(body.premiumEnabled), time: body.premiumTime },
+    { id: "qdii-push-market", enabled: Boolean(body.marketEnabled), time: body.marketTime }
   ];
 
   const hubMap = await fetchHubTasks(env).catch(() => ({}));
 
-  try {
-    await Promise.all(
-      syncList.map((item) => {
-        const def = TASK_DEFS[item.id];
-        const existingTask = hubMap[item.id];
-        const { hour, minute } = parseTimeStr(item.time, def.defaultHour, def.defaultMinute);
+  await Promise.all(syncList.map((item) => {
+    const def = TASK_DEFS[item.id];
+    const existing = hubMap[item.id];
+    const { hour, minute } = parseTimeStr(item.time, def.defaultHour, def.defaultMinute);
 
-        return upsertHubTask(env, item.id, {
-          name: existingTask?.name || def.name,
-          taskType: "http",
-          httpMethod: "POST",
-          httpUrl: cronUrl,
-          httpHeaders: authHeaderJson,
-          httpBody: JSON.stringify({ taskId: item.id }),
-          timezone: existingTask?.timezone || "Asia/Shanghai",
-          hour,
-          minute,
-          scheduleType: existingTask?.scheduleType || "weekly",
-          days: existingTask?.days || def.defaultDays,
-          interval: existingTask?.interval || 1,
-          holidayMode: existingTask?.holidayMode || def.defaultHolidayMode,
-          holidayCountries: existingTask?.holidayCountries || [],
-          enabled: item.enabled
-        });
-      })
-    );
-  } catch (e) {
-    return apiJson(
-      { ok: false, message: `配置已保存，但同步调度中心失败：${String(e?.message || e)}` },
-      502
-    );
-  }
+    return upsertHubTask(env, item.id, {
+      name: existing?.name || def.name,
+      taskType: "http",
+      httpMethod: "POST",
+      httpUrl: cronUrl,
+      httpHeaders: authHeaderJson,
+      httpBody: JSON.stringify({ taskId: item.id }),
+      timezone: existing?.timezone || "Asia/Shanghai",
+      hour,
+      minute,
+      scheduleType: existing?.scheduleType || "weekly",
+      days: existing?.days || def.defaultDays,
+      interval: existing?.interval || 1,
+      holidayMode: existing?.holidayMode || def.defaultHolidayMode,
+      holidayCountries: existing?.holidayCountries || [],
+      enabled: item.enabled
+    });
+  }));
 
-  return apiJson({
-    ok: true,
-    message: "配置已保存并同步至调度中心",
-    settings: {
-      barkUrl: maskBarkUrl(nextSettings.barkUrl),
-      barkKey: maskSecretSegment(nextSettings.barkKey),
-      hasBarkUrl: Boolean(nextSettings.barkUrl),
-      hasBarkKey: Boolean(nextSettings.barkKey)
-    }
-  });
+  return Response.json({ ok: true, message: "配置已保存并同步至调度中心" });
 }

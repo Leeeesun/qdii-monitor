@@ -1099,8 +1099,8 @@
       </div>
       <form id="authForm">
         <div id="userFields">
-          <div class="field"><label for="authUser">用户名</label><input id="authUser" class="input" type="text" placeholder="2-20 位字母/数字/下划线/点/横线" autocomplete="username webauthn" /></div>
-          <div class="field"><label for="authPass">密码</label><input id="authPass" class="input" type="password" placeholder="请输入密码（注册至少 8 位）" autocomplete="current-password" /></div>
+          <div class="field"><label for="authUser">用户名</label><input id="authUser" class="input" type="text" placeholder="请输入 2-20 位用户名" autocomplete="username webauthn" /></div>
+          <div class="field"><label for="authPass">密码</label><input id="authPass" class="input" type="password" placeholder="请输入至少 6 位密码" autocomplete="current-password" /></div>
         </div>
         <div id="inviteFields" class="hidden">
           <div class="field"><label for="authInvite">邀请码（注册必填）</label><input id="authInvite" class="input" type="text" placeholder="请输入有效邀请码" /></div>
@@ -1945,8 +1945,8 @@
                     <input id="oldPasswordInput" class="input" type="password" placeholder="请输入当前密码" />
                   </div>
                   <div class="field" style="margin-bottom:0;">
-                    <label for="newPasswordInput">新密码（至少 8 位）</label>
-                    <input id="newPasswordInput" class="input" type="password" placeholder="请输入至少 8 位新密码" />
+                    <label for="newPasswordInput">新密码（至少 6 位）</label>
+                    <input id="newPasswordInput" class="input" type="password" placeholder="请输入新密码" />
                   </div>
                 </div>
                 <div id="pwdStatusMsg" class="modal-hint" style="margin-top:10px;display:none;"></div>
@@ -2067,31 +2067,9 @@
 
 
   <script>
+    const TOKEN_KEY = "qdii_auth_token";
     const FAV_KEY = "qdii_favorites_v1";
     const PAGE_SIZE = 15;
-    // M4: 清理历史残留的 localStorage Token（已全面迁移至 HttpOnly Cookie）
-    try { localStorage.removeItem("qdii_auth_token"); } catch {}
-
-    // H2: 全局 HTML 转义与安全 HTTP(S) URL 校验（禁止 javascript: 等伪协议）
-    function escHtml(s) {
-      return String(s ?? "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#39;");
-    }
-    function safeHttpUrl(u) {
-      const raw = String(u ?? "").trim();
-      if (!raw) return "#";
-      try {
-        const parsed = new URL(raw);
-        if (parsed.protocol === "https:" || parsed.protocol === "http:") {
-          return parsed.href;
-        }
-      } catch {}
-      return "#";
-    }
 
     // 1990-2025 历史年度回报（纳指100价格口径 / 标普500含股息总回报）
     const HIST_YEARS = [1990,1991,1992,1993,1994,1995,1996,1997,1998,1999,2000,2001,2002,2003,2004,2005,2006,2007,2008,2009,2010,2011,2012,2013,2014,2015,2016,2017,2018,2019,2020,2021,2022,2023,2024,2025];
@@ -2183,13 +2161,9 @@
         error: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>',
         info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>'
       };
-      const safeType = Object.prototype.hasOwnProperty.call(icons, type) ? type : "info";
       const el = document.createElement("div");
-      el.className = `toast-pill ${safeType}`;
-      el.innerHTML = icons[safeType];
-      const textSpan = document.createElement("span");
-      textSpan.textContent = String(message);
-      el.appendChild(textSpan);
+      el.className = `toast-pill ${type}`;
+      el.innerHTML = `${icons[type] || icons.info}<span>${message}</span>`;
       stack.appendChild(el);
       requestAnimationFrame(() => el.classList.add("show"));
       setTimeout(() => {
@@ -2199,8 +2173,10 @@
       }, 2400);
     }
 
-    // M9: Chart.js 4.4.3 改为站内相对路径自托管加载，移除第三方 CDN 外链与回退
-    const CHART_LOCAL_URL = "./vendor/chart.umd.min.js";
+    const CHART_CDN_URLS = [
+      "https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js",
+      "https://cdn.staticfile.net/chart.js/4.4.3/chart.umd.min.js"
+    ];
     let chartJsPromise = null;
 
     function loadScriptWithTimeout(url, timeoutMs = 4500) {
@@ -2237,15 +2213,17 @@
       if (typeof window.Chart === "function") return Promise.resolve(true);
       if (chartJsPromise) return chartJsPromise;
       chartJsPromise = (async () => {
-        try {
-          await loadScriptWithTimeout(CHART_LOCAL_URL, 4500);
-          if (typeof window.Chart === "function") {
-            rerenderVisibleCharts();
-            const fcModal = document.getElementById("fundChartModal");
-            if (fcModal && !fcModal.classList.contains("hidden") && fcState.item) renderFundChartModal();
-            return true;
-          }
-        } catch {}
+        for (const url of CHART_CDN_URLS) {
+          try {
+            await loadScriptWithTimeout(url, 4500);
+            if (typeof window.Chart === "function") {
+              rerenderVisibleCharts();
+              const fcModal = document.getElementById("fundChartModal");
+              if (fcModal && !fcModal.classList.contains("hidden") && fcState.item) renderFundChartModal();
+              return true;
+            }
+          } catch {}
+        }
         chartJsPromise = null;
         return false;
       })();
@@ -2303,10 +2281,14 @@
       }
     }
 
-    // 处理 YOURANZI.DE 统一认证回调错误提示（M4: 登录态已改为 HttpOnly Cookie，不再经 URL Fragment 传 Token）
+    // 处理 YOURANZI.DE 统一认证回调 Token 与错误提示
     (function handleOAuthHash() {
       const h = window.location.hash || "";
-      if (h.startsWith("#oauth_error=")) {
+      if (h.startsWith("#oauth_token=")) {
+        const tok = decodeURIComponent(h.slice("#oauth_token=".length));
+        if (tok) { localStorage.setItem(TOKEN_KEY, tok); localStorage.setItem("yrz_login_via", "sso"); }
+        history.replaceState(null, "", window.location.pathname + "#home");
+      } else if (h.startsWith("#oauth_error=")) {
         const errCode = decodeURIComponent(h.slice("#oauth_error=".length));
         const errMap = {
           missing_secret: "未在 Cloudflare Pages 配置 OAUTH_CLIENT_SECRET 环境变量",
@@ -2368,15 +2350,10 @@
         ...(state.authMode === "register" ? { code } : {})
       };
       try {
-        const res = await fetch("/api/auth", {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload)
-        });
+        const res = await fetch("/api/auth", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.ok) showAuthMsg(data.message || "验证失败");
-        else { enterApp(data.user); }
+        else { localStorage.setItem(TOKEN_KEY, data.token); localStorage.setItem("yrz_login_via", "local"); enterApp(data.user); }
       } catch { showAuthMsg("无法连接鉴权接口"); }
       finally { btn.disabled = false; }
     });
@@ -2389,9 +2366,7 @@
       document.getElementById("authMsg").className = "auth-msg";
       try {
         const optRes = await fetch("/api/auth", {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
+          method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action: "passkey_auth_options" })
         });
         const optData = await optRes.json();
@@ -2405,9 +2380,7 @@
           }
         });
         const verRes = await fetch("/api/auth", {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
+          method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "passkey_auth_verify",
             id: cred.id,
@@ -2418,7 +2391,7 @@
         });
         const verData = await verRes.json();
         if (!verRes.ok || !verData.ok) showAuthMsg(verData.message || "通行密钥验证失败");
-        else { enterApp(verData.user); }
+        else { localStorage.setItem(TOKEN_KEY, verData.token); localStorage.setItem("yrz_login_via", "local"); enterApp(verData.user); }
       } catch (e) {
         if (e.name !== "NotAllowedError") showAuthMsg(e.message || "通行密钥登录已取消或失败");
       } finally { btn.disabled = false; }
@@ -2432,15 +2405,15 @@
         stEl.textContent = "当前浏览器不支持通行密钥（建议在 Safari 或桌面现代浏览器中使用）";
         return;
       }
-      if (!state.user) return;
+      const token = localStorage.getItem(TOKEN_KEY);
+      if (!token) return;
       const label = document.getElementById("passkeyLabelInput").value.trim() || "设备通行密钥";
       stEl.style.color = "var(--text-2)";
       stEl.textContent = "请在系统弹窗中完成生物识别或密钥验证...";
       try {
         const optRes = await fetch("/api/auth", {
           method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
           body: JSON.stringify({ action: "passkey_reg_options", label })
         });
         const optData = await optRes.json();
@@ -2456,20 +2429,18 @@
             excludeCredentials: (o.excludeCredentials || []).map(c => ({ id: b64uToBuf(c.id), type: "public-key" }))
           }
         });
-        const attObjBuf = cred.response.attestationObject;
-        const authDataBuf = cred.response.getAuthenticatorData ? cred.response.getAuthenticatorData() : null;
-        if (!attObjBuf && !authDataBuf) { alert("当前浏览器不支持导出通行密钥认证数据，请升级浏览器"); return; }
+        const pubKeyBuf = cred.response.getPublicKey ? cred.response.getPublicKey() : null;
+        if (!pubKeyBuf) { alert("当前浏览器版本过旧，无法导出通行密钥公钥，请升级浏览器"); return; }
 
         const verRes = await fetch("/api/auth", {
           method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
           body: JSON.stringify({
             action: "passkey_reg_verify",
-            label,
+            id: cred.id,
             clientDataJSON: bufToB64u(cred.response.clientDataJSON),
-            ...(attObjBuf ? { attestationObject: bufToB64u(attObjBuf) } : {}),
-            ...(authDataBuf ? { authenticatorData: bufToB64u(authDataBuf) } : {})
+            authenticatorData: bufToB64u(cred.response.getAuthenticatorData()),
+            publicKeySpki: bufToB64u(pubKeyBuf)
           })
         });
         const verData = await verRes.json();
@@ -2523,10 +2494,9 @@
       try {
         const raw = JSON.parse(localStorage.getItem(PREF_KEY) || "{}");
         const opts = raw.options || {};
-        const rawBark = typeof raw.barkUrl === "string" ? raw.barkUrl : DEFAULT_BARK;
         return {
-          barkUrl: rawBark.includes("****") ? rawBark : DEFAULT_BARK,
-          barkKey: "",
+          barkUrl: raw.barkUrl || DEFAULT_BARK,
+          barkKey: raw.barkKey || "",
           premiumThreshold: raw.premiumThreshold ?? 3,
           options: {
             quota: { ...DEFAULT_PREFS.options.quota, ...(opts.quota || {}) },
@@ -2540,16 +2510,7 @@
     }
 
     function fillSettingsForm(p) {
-      const barkInp = document.getElementById("cfgBarkUrl");
-      const rawBark = p.barkUrl || DEFAULT_BARK;
-      // M5: 服务端返回的脱敏地址仅展示为占位提示，不作为明文写入输入框，留空即保留原值
-      if (rawBark && rawBark.includes("****")) {
-        barkInp.value = "";
-        barkInp.placeholder = `已配置（脱敏）：${rawBark}（留空保持不变）`;
-      } else {
-        barkInp.value = rawBark;
-        barkInp.placeholder = "https://bark.youranzi.de/你的Key";
-      }
+      document.getElementById("cfgBarkUrl").value = p.barkUrl || DEFAULT_BARK;
       document.getElementById("optQuotaEnabled").checked = !!(p.options && p.options.quota && p.options.quota.enabled);
       document.getElementById("timeQuota").value = (p.options && p.options.quota && p.options.quota.time) || "09:30";
       document.getElementById("tplQuota").value = (p.options && p.options.quota && p.options.quota.template) || DEFAULT_TPLS.quota;
@@ -2565,10 +2526,8 @@
 
     function mergeHubSettingsIntoPrefs(basePrefs, s) {
       const merged = {
-        barkUrl: typeof s.hasBarkUrl === "boolean"
-          ? (s.hasBarkUrl ? (s.barkUrl || "") : "")
-          : (s.barkUrl || basePrefs.barkUrl || DEFAULT_BARK),
-        barkKey: "",
+        barkUrl: s.barkUrl || basePrefs.barkUrl || DEFAULT_BARK,
+        barkKey: s.barkKey ?? basePrefs.barkKey ?? "",
         premiumThreshold: s.premiumThreshold ?? basePrefs.premiumThreshold ?? 3,
         options: {
           quota: { ...basePrefs.options.quota },
@@ -2591,8 +2550,10 @@
     }
 
     async function loadHubSettingsFromServer() {
+      const token = localStorage.getItem(TOKEN_KEY) || "";
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
       try {
-        const res = await fetch("/api/settings", { credentials: "same-origin", cache: "no-store" });
+        const res = await fetch("/api/settings", { headers });
         if (!res.ok) return null;
         const data = await res.json().catch(() => ({}));
         if (!data || !data.ok || !data.settings) return null;
@@ -2616,10 +2577,10 @@
     document.getElementById("saveSettingsBtn").addEventListener("click", async () => {
       const btn = document.getElementById("saveSettingsBtn");
       const prevPrefs = getPrefs();
-      const inputBarkUrl = document.getElementById("cfgBarkUrl").value.trim();
+      const barkUrl = document.getElementById("cfgBarkUrl").value.trim() || DEFAULT_BARK;
       const next = {
-        barkUrl: inputBarkUrl || prevPrefs.barkUrl || DEFAULT_BARK,
-        barkKey: "",
+        barkUrl,
+        barkKey: prevPrefs.barkKey || "",
         premiumThreshold: prevPrefs.premiumThreshold ?? 3,
         options: {
           quota: {
@@ -2639,22 +2600,20 @@
           }
         }
       };
-      // 不在 localStorage 持久化明文 Bark Key（仅保留脱敏或非密钥偏好）
-      const localSafePrefs = {
-        ...next,
-        barkUrl: !inputBarkUrl && next.barkUrl && next.barkUrl.includes("****") ? next.barkUrl : ""
-      };
-      localStorage.setItem(PREF_KEY, JSON.stringify(localSafePrefs));
-      syncToCloud({ prefs: localSafePrefs });
+      localStorage.setItem(PREF_KEY, JSON.stringify(next));
+      syncToCloud({ prefs: next });
 
       btn.disabled = true;
       try {
+        const token = localStorage.getItem(TOKEN_KEY) || "";
+        const headers = { "Content-Type": "application/json" };
+        if (token) headers.Authorization = `Bearer ${token}`;
         const res = await fetch("/api/settings", {
           method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
+          headers,
           body: JSON.stringify({
-            barkUrl: inputBarkUrl,
+            barkUrl: next.barkUrl,
+            barkKey: next.barkKey,
             premiumThreshold: next.premiumThreshold,
             quotaEnabled: next.options.quota.enabled,
             quotaTime: next.options.quota.time,
@@ -2669,11 +2628,6 @@
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.ok) {
-          if (data.settings && data.settings.barkUrl) {
-            localSafePrefs.barkUrl = data.settings.barkUrl;
-            localStorage.setItem(PREF_KEY, JSON.stringify(localSafePrefs));
-            fillSettingsForm(localSafePrefs);
-          }
           showToast(data.message || "已保存并双向同步至调度中心", "ok");
         } else {
           showToast(data.message || "本地已保存，调度中心同步异常", "warn");
@@ -2734,28 +2688,27 @@
       }
 
       tbody.innerHTML = codes.map(code => {
-        const safeCode = escHtml(code);
         const item = allMap.get(code);
         if (!item) {
           return `<tr>
-            <td><span class="code-badge">${safeCode}</span> <span style="margin-left:6px;color:var(--text-2);">已收藏标的</span></td>
+            <td><span class="code-badge">${code}</span> <span style="margin-left:6px;color:var(--text-2);">已收藏标的</span></td>
             <td>--</td><td>--</td><td>--</td>
-            <td><button class="fav-remove-btn" data-rm-fav="${safeCode}" type="button">取消收藏</button></td>
+            <td><button class="fav-remove-btn" data-rm-fav="${code}" type="button">取消收藏</button></td>
           </tr>`;
         }
-        const link = escHtml(safeHttpUrl(item.notice_url || item.detail_url));
+        const link = item.notice_url || item.detail_url || "#";
         const statusCell = item._cat === "场内 ETF"
           ? `溢价 ${etfPremiumDisplayHtml(item)}`
           : `代销 ${limitBadge(item.agency_limit_text, item.agency_limit_num, "agency")} · 直销 ${limitBadge(item.direct_limit_text, item.direct_limit_num, item.direct_source)}`;
         return `<tr>
           <td>
-            <a class="fund-link" href="${link}" target="_blank" rel="noopener">${escHtml(item.name)}</a>
-            <div><button class="copy-code-btn" data-copy="${safeCode}" type="button" title="点击复制代码">${safeCode}</button></div>
+            <a class="fund-link" href="${link}" target="_blank" rel="noopener">${item.name}</a>
+            <div><button class="copy-code-btn" data-copy="${code}" type="button" title="点击复制代码">${code}</button></div>
           </td>
-          <td><span class="code-c">${escHtml(item._cat)}</span></td>
+          <td><span class="code-c">${item._cat}</span></td>
           <td class="num">${miniRetHtml(item.return_1y)}</td>
           <td class="num">${statusCell}</td>
-          <td><button class="fav-remove-btn" data-rm-fav="${safeCode}" type="button">取消收藏</button></td>
+          <td><button class="fav-remove-btn" data-rm-fav="${code}" type="button">取消收藏</button></td>
         </tr>`;
       }).join("");
 
@@ -2772,6 +2725,7 @@
     }
 
     async function loadPasskeys() {
+      const token = localStorage.getItem(TOKEN_KEY);
       const listEl = document.getElementById("passkeyList");
       const stEl = document.getElementById("passkeyStatus");
       if (!listEl) return;
@@ -2780,13 +2734,12 @@
       try {
         const res = await fetch("/api/auth", {
           method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
           body: JSON.stringify({ action: "passkey_list" })
         });
         const data = await res.json();
         if (!res.ok || !data.ok) {
-          listEl.innerHTML = `<div style="color:var(--danger);font-size:13px;">${escHtml(data.message || "加载失败")}</div>`;
+          listEl.innerHTML = `<div style="color:var(--danger);font-size:13px;">${data.message || "加载失败"}</div>`;
           return;
         }
         const items = data.passkeys || [];
@@ -2795,16 +2748,15 @@
           return;
         }
         listEl.innerHTML = items.map(pk => {
-          const pkId = String(pk.id || "");
-          const tail = pkId.length > 10 ? `...${pkId.slice(-8)}` : pkId;
+          const tail = pk.id.length > 10 ? `...${pk.id.slice(-8)}` : pk.id;
           const created = fmtLocalTime(pk.created_at) || "未知";
           const lastUsed = pk.last_used_at ? fmtLocalTime(pk.last_used_at) : "暂无使用记录";
           return `<div class="pk-item">
             <div>
-              <div class="pk-title">${escHtml(pk.label || "设备通行密钥")}</div>
-              <div class="pk-meta">ID ${escHtml(tail)} · 添加时间：${escHtml(created)} · 最新使用：${escHtml(lastUsed)}</div>
+              <div class="pk-title">${pk.label || "设备通行密钥"}</div>
+              <div class="pk-meta">ID ${tail} · 添加时间：${created} · 最新使用：${lastUsed}</div>
             </div>
-            <button class="fav-remove-btn" data-del-pk="${escHtml(pkId)}" type="button">删除</button>
+            <button class="fav-remove-btn" data-del-pk="${pk.id}" type="button">删除</button>
           </div>`;
         }).join("");
         listEl.querySelectorAll("[data-del-pk]").forEach(b => b.addEventListener("click", async () => {
@@ -2814,8 +2766,7 @@
           try {
             const delRes = await fetch("/api/auth", {
               method: "POST",
-              credentials: "same-origin",
-              headers: { "Content-Type": "application/json" },
+              headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
               body: JSON.stringify({ action: "passkey_delete", id: pkId })
             });
             const delData = await delRes.json();
@@ -2905,23 +2856,22 @@
       wrap.innerHTML = filtered.map(inv => {
         const isUsed = inv.status === "used";
         const tag = isUsed ? `<span class="tag tag-stop">已使用</span>` : `<span class="tag tag-ok">未使用</span>`;
-        const usedAt = inv.used_at ? escHtml(fmtLocalTime(inv.used_at)) : "";
-        const createdAt = inv.created_at ? escHtml(fmtLocalTime(inv.created_at)) : "";
-        const safeCode = escHtml(inv.code);
+        const usedAt = inv.used_at ? fmtLocalTime(inv.used_at) : "";
+        const createdAt = inv.created_at ? fmtLocalTime(inv.created_at) : "";
         const usageLine = isUsed
-          ? `使用账号：<strong>${escHtml(inv.used_by || "未知")}</strong>${usedAt ? " · 使用时间 " + usedAt : ""}`
-          : `来源：${escHtml(inv.created_by || "管理员")}${createdAt ? " · 创建于 " + createdAt : ""}`;
+          ? `使用账号：<strong>${inv.used_by || "未知"}</strong>${usedAt ? " · 使用时间 " + usedAt : ""}`
+          : `来源：${inv.created_by || "管理员"}${createdAt ? " · 创建于 " + createdAt : ""}`;
         return `<div class="inv-row">
           <div style="min-width:0;">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span class="inv-code-txt">${safeCode}</span>
+              <span class="inv-code-txt">${inv.code}</span>
               ${tag}
             </div>
             <div class="sub-line" style="margin-top:4px;">${usageLine}</div>
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-            ${!isUsed ? `<button class="cmp-btn" data-copy-inv="${safeCode}" type="button">复制</button>` : ""}
-            <button class="fav-remove-btn" data-del-inv="${safeCode}" type="button">删除</button>
+            ${!isUsed ? `<button class="cmp-btn" data-copy-inv="${inv.code}" type="button">复制</button>` : ""}
+            <button class="fav-remove-btn" data-del-inv="${inv.code}" type="button">删除</button>
           </div>
         </div>`;
       }).join("");
@@ -2930,12 +2880,12 @@
       wrap.querySelectorAll("[data-del-inv]").forEach(b => b.addEventListener("click", async () => {
         const code = b.dataset.delInv;
         if (!confirm(`确定删除邀请码 ${code} 吗？`)) return;
+        const token = localStorage.getItem(TOKEN_KEY);
         b.disabled = true;
         try {
           const res = await fetch("/api/auth", {
             method: "POST",
-            credentials: "same-origin",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
             body: JSON.stringify({ action: "invite_delete", code })
           });
           const data = await res.json();
@@ -2951,12 +2901,13 @@
 
     async function loadInvites() {
       if (!isUserAdmin(state.user)) return;
+      const token = localStorage.getItem(TOKEN_KEY);
+      if (!token) return;
       document.getElementById("invListWrap").innerHTML = `<div style="color:var(--text-3);font-size:13px;padding:14px 0;">加载邀请码列表中...</div>`;
       try {
         const res = await fetch("/api/auth", {
           method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
           body: JSON.stringify({ action: "invite_list" })
         });
         const data = await res.json();
@@ -2964,7 +2915,7 @@
           inviteCache = data.invites || [];
           renderInviteList();
         } else {
-          document.getElementById("invListWrap").innerHTML = `<div style="color:var(--danger);font-size:13px;">${escHtml(data.message || "无权限")}</div>`;
+          document.getElementById("invListWrap").innerHTML = `<div style="color:var(--danger);font-size:13px;">${data.message || "无权限"}</div>`;
         }
       } catch {
         document.getElementById("invListWrap").innerHTML = `<div style="color:var(--danger);font-size:13px;">无法连接接口</div>`;
@@ -2983,11 +2934,11 @@
     document.getElementById("invAddBtn").addEventListener("click", async () => {
       const val = document.getElementById("invSingleInput").value.trim();
       if (!val) { showInvMsg("请输入要添加的邀请码", false); return; }
+      const token = localStorage.getItem(TOKEN_KEY);
       try {
         const res = await fetch("/api/auth", {
           method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
           body: JSON.stringify({ action: "invite_add", codes: [val], source: "manual" })
         });
         const data = await res.json();
@@ -3003,11 +2954,11 @@
     document.getElementById("invGenBtn").addEventListener("click", async () => {
       const prefix = document.getElementById("invPrefixInput").value.trim();
       const count = Number(document.getElementById("invCountInput").value) || 5;
+      const token = localStorage.getItem(TOKEN_KEY);
       try {
         const res = await fetch("/api/auth", {
           method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
           body: JSON.stringify({ action: "invite_generate", prefix, count })
         });
         const data = await res.json();
@@ -3034,11 +2985,11 @@
     document.getElementById("invImportBtn").addEventListener("click", async () => {
       const text = document.getElementById("invBatchTextarea").value.trim();
       if (!text) { showInvMsg("请先粘贴或选择包含邀请码的文件", false); return; }
+      const token = localStorage.getItem(TOKEN_KEY);
       try {
         const res = await fetch("/api/auth", {
           method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
           body: JSON.stringify({ action: "invite_add", codes: text, source: "import" })
         });
         const data = await res.json();
@@ -3082,16 +3033,16 @@
       const newPassword = document.getElementById("newPasswordInput").value;
       const st = document.getElementById("pwdStatusMsg");
       st.style.display = "block";
-      if (!oldPassword || newPassword.length < 8) {
+      if (!oldPassword || newPassword.length < 6) {
         st.style.color = "var(--danger)";
-        st.textContent = "请输入当前密码，且新密码不少于 8 位";
+        st.textContent = "请输入当前密码，且新密码不少于 6 位";
         return;
       }
+      const token = localStorage.getItem(TOKEN_KEY);
       try {
         const res = await fetch("/api/auth", {
           method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
           body: JSON.stringify({ action: "change_password", old_password: oldPassword, new_password: newPassword })
         });
         const data = await res.json();
@@ -3111,11 +3062,11 @@
       const email = document.getElementById("bindEmailInput").value.trim();
       const st = document.getElementById("emailStatusMsg");
       st.style.display = "block";
+      const token = localStorage.getItem(TOKEN_KEY);
       try {
         const res = await fetch("/api/auth", {
           method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
           body: JSON.stringify({ action: "update_email", email })
         });
         const data = await res.json();
@@ -3138,19 +3089,11 @@
       });
     });
 
-    document.getElementById("logoutBtn").addEventListener("click", async () => {
+    document.getElementById("logoutBtn").addEventListener("click", () => {
       closeUserMenu();
-      const via = (state.user && state.user.auth_type === "sso") ? "sso" : "local";
-      // M4: 先请求后端递增 token_version 并清除 HttpOnly Cookie
-      try {
-        await fetch("/api/auth", {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "logout" })
-        });
-      } catch {}
-      try { localStorage.removeItem("yrz_login_via"); localStorage.removeItem("qdii_auth_token"); } catch {}
+      const via = localStorage.getItem("yrz_login_via") || "sso";
+      localStorage.removeItem("yrz_login_via");
+      localStorage.removeItem(TOKEN_KEY);
       // POST 表单直接提交登出（避免 GET 登出 CSRF；与 auth.youranzi.de 同站，
       // SameSite=Lax 会话 Cookie 会随 POST 一起发送，无中间页）。
       const form = document.createElement("form");
@@ -3160,21 +3103,42 @@
       form.submit();
     });
 
+    function hasLikelyValidToken(token) {
+      if (!token || !token.includes(".")) return false;
+      try {
+        const body = token.split(".")[0];
+        const pad = body.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (body.length % 4)) % 4);
+        const payload = JSON.parse(atob(pad));
+        return !!(payload && typeof payload.exp === "number" && Date.now() < payload.exp);
+      } catch {
+        return false;
+      }
+    }
+
     async function checkSession() {
-      // M4: 直接基于 HttpOnly Cookie 向 /api/auth 校验会话，同时并行预拉静态公开数据
-      state.prefetchedMarket = fetchJsonWithRetry("./data/market.json", { cache: "no-cache" }, { retries: 2, timeoutMs: 12000 }).catch(() => null);
-      state.prefetchedFunds = fetchJsonWithRetry("./data/funds.json", { cache: "no-cache" }, { retries: 2, timeoutMs: 12000 }).catch(() => null);
+      const token = localStorage.getItem(TOKEN_KEY);
+      if (!token) {
+        document.getElementById("authScreen").classList.remove("hidden");
+        return;
+      }
+      // 仅作预取提示（不绕过服务端鉴权）：与 /api/auth 并行预拉静态数据，消除串行等待
+      if (hasLikelyValidToken(token)) {
+        state.prefetchedMarket = fetchJsonWithRetry("./data/market.json", { cache: "no-cache" }, { retries: 2, timeoutMs: 12000 }).catch(() => null);
+        state.prefetchedFunds = fetchJsonWithRetry("./data/funds.json", { cache: "no-cache" }, { retries: 2, timeoutMs: 12000 }).catch(() => null);
+      }
       let lastNetworkErr = false;
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          const res = await fetchWithTimeout("/api/auth", { credentials: "same-origin", cache: "no-store" }, 8000);
+          const res = await fetchWithTimeout("/api/auth", { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" }, 8000);
           if (res.ok) {
             const d = await res.json().catch(() => ({}));
             if (d.ok && d.user) { enterApp(d.user, d.sync || null); return; }
+            localStorage.removeItem(TOKEN_KEY);
             document.getElementById("authScreen").classList.remove("hidden");
             return;
           }
           if (res.status === 401 || res.status === 403) {
+            localStorage.removeItem(TOKEN_KEY);
             document.getElementById("authScreen").classList.remove("hidden");
             return;
           }
@@ -3223,9 +3187,8 @@
       if (state.user) restoreRouteFromHash();
     });
 
-    // H4: 仅依据服务端下发的 role 判定管理员，不再硬编码用户名 lesun
     function isUserAdmin(user) {
-      return !!(user && user.role === "admin");
+      return !!(user && (user.role === "admin" || String(user.username || "").toLowerCase() === "lesun"));
     }
 
     function applyAdminVisibility(user) {
@@ -3260,12 +3223,12 @@
     }
 
     async function syncFromCloud() {
-      if (!state.user) return;
+      const token = localStorage.getItem(TOKEN_KEY);
+      if (!token) return;
       try {
         const res = await fetchWithTimeout("/api/auth", {
           method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
           body: JSON.stringify({ action: "sync_get" })
         }, 8000);
         const data = await res.json().catch(() => ({}));
@@ -3275,12 +3238,12 @@
     }
 
     async function syncToCloud(partial = {}) {
-      if (!state.user) return;
+      const token = localStorage.getItem(TOKEN_KEY);
+      if (!token) return;
       try {
         await fetch("/api/auth", {
           method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
           body: JSON.stringify({ action: "sync_set", ...partial })
         });
       } catch {}
@@ -3389,7 +3352,7 @@
       if (v === null || v === undefined || v === "") return "--";
       const n = Number(v);
       if (!Number.isFinite(n)) return "--";
-      return `<span class="${n > 0 ? "pos" : (n < 0 ? "neg" : "")}">${n > 0 ? "+" : ""}${n.toFixed(dec)}${escHtml(suf)}</span>`;
+      return `<span class="${n > 0 ? "pos" : (n < 0 ? "neg" : "")}">${n > 0 ? "+" : ""}${n.toFixed(dec)}${suf}</span>`;
     }
     function miniRetHtml(v) {
       if (v === null || v === undefined || v === "") return "--";
@@ -3399,7 +3362,7 @@
       return `<div class="ret-cell"><div class="mini-bar-track"><div class="mini-bar-fill ${n >= 0 ? "up" : "down"}" style="width:${w}%"></div></div>${fmtSigned(n)}</div>`;
     }
     function limitBadge(text, num, source) {
-      const t = escHtml(text || "--");
+      const t = text || "--";
       if (source === "notice_diff") return `<span class="tag tag-warn">${t}</span>`;
       if (num === 0) return `<span class="tag tag-stop">${t}</span>`;
       if (num >= 10000) return `<span class="tag tag-ok">${t}</span>`;
@@ -3430,7 +3393,7 @@
       if (!Number.isFinite(statP)) return "";
       const src = formatDataSourceLabel(e.data_source);
       const statText = `${statP > 0 ? "+" : ""}${statP.toFixed(2)}%`;
-      return `<span class="sub-line">动态 / 静态 ${statText}${src ? ` · ${escHtml(src)}` : ""}</span>`;
+      return `<span class="sub-line">动态 / 静态 ${statText}${src ? ` · ${src}` : ""}</span>`;
     }
     function etfPremiumDisplayHtml(e) {
       return `${premRiskBadge(getEffectivePremium(e))}${etfOvernightSubHtml(e)}`;
@@ -3444,8 +3407,8 @@
       const rows = [...PE_HIGH_CASES[key], ["当前 (2026)", peDisplay, "AI热潮+高利率环境", "?", "?", "?"]];
       document.getElementById("peHighBody").innerHTML = rows.map((r, i) => `
         <tr style="${i === rows.length - 1 ? "font-weight:600;background:var(--accent-soft);" : ""}">
-          <td>${escHtml(r[0])}</td><td class="num">${escHtml(r[1])}</td><td>${escHtml(r[2])}</td>
-          <td class="num">${escHtml(r[3])}</td><td class="num">${escHtml(r[4])}</td><td>${escHtml(r[5])}</td>
+          <td>${r[0]}</td><td class="num">${r[1]}</td><td>${r[2]}</td>
+          <td class="num">${r[3]}</td><td class="num">${r[4]}</td><td>${r[5]}</td>
         </tr>
       `).join("");
     }
@@ -3641,7 +3604,7 @@
       if (tEl) tEl.textContent = `动态回撤图谱（${lblMap[rk] || "近 252 个交易日"}）`;
       document.getElementById("ddStats").innerHTML = `
         <span>当前回撤：<strong>${d.current_dd != null ? Number(d.current_dd).toFixed(2) + "%" : "--"}</strong></span>
-        <span>区间最大回撤：<strong>${d.max_dd != null ? Number(d.max_dd).toFixed(2) + "%" : "--"}</strong>（${escHtml(d.max_dd_date || "--")}）</span>
+        <span>区间最大回撤：<strong>${d.max_dd != null ? Number(d.max_dd).toFixed(2) + "%" : "--"}</strong>（${d.max_dd_date || "--"}）</span>
         <span>阶段峰值：<strong>${d.peak_price != null ? Number(d.peak_price).toLocaleString() : "--"}</strong></span>
       `;
       if (typeof window.Chart !== "function") { ensureChartJs(); return; }
@@ -3717,11 +3680,11 @@
       const statP = Number(etf.static_premium);
       const srcLbl = formatDataSourceLabel(etf.data_source);
       const curPremHtml = (etf.overnight_applied && Number.isFinite(statP))
-        ? `<span>当前动态溢价：<strong>${curP != null ? Number(curP).toFixed(2) + "%" : "--"}</strong>（静态 ${statP.toFixed(2)}%${srcLbl ? " · " + escHtml(srcLbl) : ""}）</span>`
+        ? `<span>当前动态溢价：<strong>${curP != null ? Number(curP).toFixed(2) + "%" : "--"}</strong>（静态 ${statP.toFixed(2)}%${srcLbl ? " · " + srcLbl : ""}）</span>`
         : `<span>当前溢价：<strong>${curP != null ? Number(curP).toFixed(2) + "%" : "--"}</strong></span>`;
       document.getElementById(statsId).innerHTML = `
         ${curPremHtml}
-        <span>${escHtml(lbl)}区间：<strong>${minV != null ? minV.toFixed(2) + "% ~ " + maxV.toFixed(2) + "%" : "--"}</strong></span>
+        <span>${lbl}区间：<strong>${minV != null ? minV.toFixed(2) + "% ~ " + maxV.toFixed(2) + "%" : "--"}</strong></span>
         <span>区间分位：<strong>${pct != null ? pct + "%" : "--"}</strong></span>
       `;
       if (typeof window.Chart !== "function") { ensureChartJs(); return; }
@@ -3750,8 +3713,8 @@
       const otherPct = Number((100 - list.reduce((a, b) => a + b.pct, 0)).toFixed(1));
       document.getElementById("holdingBars").innerHTML = list.map(h => `
         <div class="h-row">
-          <div class="h-name"><span class="dot" style="background:${escHtml(h.color)};"></span>${escHtml(h.name)}</div>
-          <div class="h-track"><div class="h-fill" style="width:${Math.min(100, h.pct * 9)}%;background:${escHtml(h.color)};"></div></div>
+          <div class="h-name"><span class="dot" style="background:${h.color};"></span>${h.name}</div>
+          <div class="h-track"><div class="h-fill" style="width:${Math.min(100, h.pct * 9)}%;background:${h.color};"></div></div>
           <div class="h-pct">${h.pct.toFixed(1)}%</div>
         </div>
       `).join("");
@@ -3777,32 +3740,32 @@
       const directSub = item.direct_source === "manual"
         ? "已校准"
         : (item.direct_source === "notice_diff" ? "渠道有差异" : "同代销");
-      const statusText = escHtml(item.agency_status || (item.agency_limit_num === 0 ? "暂停申购" : "开放申购"));
+      const statusText = item.agency_status || (item.agency_limit_num === 0 ? "暂停申购" : "开放申购");
       const statusTag = item.agency_limit_num === 0
         ? `<span class="tag tag-stop">${statusText}</span>`
         : (item.agency_limit_num > 0 && item.agency_limit_num < 999999999
           ? `<span class="tag tag-warn">${statusText}</span>`
           : `<span class="tag tag-ok">${statusText}</span>`);
       const titleHtml = (item.notice_title || item.notice_summary)
-        ? `<div class="nhc-title">${escHtml(item.notice_title || item.notice_summary)}</div>`
+        ? `<div class="nhc-title">${item.notice_title || item.notice_summary}</div>`
         : "";
       const schedHtml = item.notice_schedule
-        ? `<div class="nhc-row"><span class="nhc-lbl">执行排期</span><span class="nhc-val" style="color:var(--warn);">${escHtml(item.notice_schedule)}</span></div>`
+        ? `<div class="nhc-row"><span class="nhc-lbl">执行排期</span><span class="nhc-val" style="color:var(--warn);">${item.notice_schedule}</span></div>`
         : "";
       const noteHtml = schedHtml + (item.agency_note
-        ? `<div class="nhc-row"><span class="nhc-lbl">代销备注</span><span class="nhc-val">${escHtml(item.agency_note)}</span></div>`
+        ? `<div class="nhc-row"><span class="nhc-lbl">代销备注</span><span class="nhc-val">${item.agency_note}</span></div>`
         : "") + (item.direct_note
-        ? `<div class="nhc-row"><span class="nhc-lbl">渠道备注</span><span class="nhc-val">${escHtml(item.direct_note)}</span></div>`
+        ? `<div class="nhc-row"><span class="nhc-lbl">渠道备注</span><span class="nhc-val">${item.direct_note}</span></div>`
         : "");
 
       noticeHoverCard.innerHTML = `
         <div class="nhc-head">
-          <span class="nhc-date">${escHtml(item.notice_date || "--")} 公告摘要</span>
+          <span class="nhc-date">${item.notice_date || "--"} 公告摘要</span>
           ${statusTag}
         </div>
         ${titleHtml}
-        <div class="nhc-row"><span class="nhc-lbl">代销额度</span><span class="nhc-val">${escHtml(item.agency_limit_text || "--")}</span></div>
-        <div class="nhc-row"><span class="nhc-lbl">直销额度</span><span class="nhc-val">${escHtml(item.direct_limit_text || "--")}（${escHtml(directSub)}）</span></div>
+        <div class="nhc-row"><span class="nhc-lbl">代销额度</span><span class="nhc-val">${item.agency_limit_text || "--"}</span></div>
+        <div class="nhc-row"><span class="nhc-lbl">直销额度</span><span class="nhc-val">${item.direct_limit_text || "--"}（${directSub}）</span></div>
         ${noteHtml}
         <div class="nhc-foot">点击日期跳转天天基金 / 东方财富公告原文</div>
       `;
@@ -3835,9 +3798,9 @@
       "纳指100 强弱指标 (RSI14)": "通过近 14 个交易日涨跌幅对比衡量短期买卖动能（0 至 100）。低于 35 偏超卖、短线承压但易酝酿反弹；高于 70 偏超买，不宜盲目追涨。",
       "年度动态回撤深度": "表示纳指 100 当前点位较近一年最高点已回落的幅度。回撤达到 -10% 及以上时左侧分批定投赔率更高；接近 0% 说明临近阶段新高，安全边际偏薄。"
     };
-    const escAttr = escHtml;
+    const escAttr = s => String(s ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const noteBtnHtml = (title, text) => text
-      ? `<button class="note-btn" type="button" data-note-title="${escAttr(title)}" data-note-text="${escAttr(text)}" title="查看${escAttr(title)}">ⓘ</button>`
+      ? `<button class="note-btn" type="button" data-note-title="${escAttr(title)}" data-note-text="${escAttr(text)}" title="查看${title}">ⓘ</button>`
       : "";
     const tipBtnHtml = (title, text) => text
       ? `<button class="note-btn tip-btn" type="button" data-note-title="${escAttr(title)}" data-note-text="${escAttr(text)}" aria-label="查看${escAttr(title)}解读">ⓘ</button>`
@@ -4056,38 +4019,32 @@
       wrap.innerHTML = [...groups.values()].map(g => `
         <div class="tl-group">
           <div class="tl-group-head">
-            <span>${escHtml(g.label)}</span>
+            <span>${g.label}</span>
             <span class="tl-group-cnt">${g.items.length} 条变动</span>
           </div>
           <div class="tl-rail">
-            ${g.items.map(ev => {
-              const safeType = ["stop", "open", "limit"].includes(ev.type) ? ev.type : "limit";
-              const safeTagCls = ["tag-stop", "tag-ok", "tag-warn"].includes(ev.tagCls) ? ev.tagCls : "tag-warn";
-              const safeUrl = escHtml(safeHttpUrl(ev.notice_url));
-              const safeSec = ev.sec === "sp500" ? "sp500" : "nasdaq";
-              return `
+            ${g.items.map(ev => `
               <div class="tl-item">
-                <span class="tl-dot ${safeType}"></span>
+                <span class="tl-dot ${ev.type}"></span>
                 <div class="tl-main">
                   <div class="tl-top">
-                    <span class="tl-date">${escHtml(ev.date)}</span>
-                    <span class="tag ${safeTagCls}">${escHtml(ev.label)}</span>
-                    <span class="code-c">${safeSec === "nasdaq" ? "纳指" : "标普"}</span>
-                    <a class="tl-name" href="${safeUrl}" target="_blank" rel="noopener">${escHtml(ev.name)}</a>
-                    <span class="code-badge">${escHtml(ev.code)}</span>
+                    <span class="tl-date">${ev.date}</span>
+                    <span class="tag ${ev.tagCls}">${ev.label}</span>
+                    <span class="code-c">${ev.sec === "nasdaq" ? "纳指" : "标普"}</span>
+                    <a class="tl-name" href="${ev.notice_url}" target="_blank" rel="noopener">${ev.name}</a>
+                    <span class="code-badge">${ev.code}</span>
                   </div>
                   <div class="tl-quotas">
-                    <span>代销额度：<strong>${escHtml(ev.agency_text)}</strong></span>
-                    <span>直销额度：<strong>${escHtml(ev.direct_text)}</strong></span>
+                    <span>代销额度：<strong>${ev.agency_text}</strong></span>
+                    <span>直销额度：<strong>${ev.direct_text}</strong></span>
                   </div>
-                  ${ev.title ? `<div class="sub-line" style="margin-top:4px;">${escHtml(ev.title)}</div>` : ""}
+                  ${ev.title ? `<div class="sub-line" style="margin-top:4px;">${ev.title}</div>` : ""}
                 </div>
                 <div class="tl-actions">
-                  <button class="trend-btn" data-tl-trend="${safeSec}:${escHtml(ev.code)}" type="button"><svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>走势图</button>
+                  <button class="trend-btn" data-tl-trend="${ev.sec}:${ev.code}" type="button"><svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>走势图</button>
                 </div>
               </div>
-            `;
-            }).join("")}
+            `).join("")}
           </div>
         </div>
       `).join("");
@@ -4441,8 +4398,8 @@
       const retNum = item.return_1y != null && !isNaN(Number(item.return_1y)) ? Number(item.return_1y) : null;
       const scaleNum = item.scale != null && !isNaN(Number(item.scale)) ? Number(item.scale) : null;
       document.getElementById("fcKpiGrid").innerHTML = `
-        <div class="fc-kpi"><div class="fc-kpi-lbl">最高申购额度(直/代销)</div><div class="fc-kpi-val">${escHtml(fmtQuotaDisplay(maxQ))}</div></div>
-        <div class="fc-kpi"><div class="fc-kpi-lbl">当前申购状态</div><div class="fc-kpi-val">${escHtml(statusText)}</div></div>
+        <div class="fc-kpi"><div class="fc-kpi-lbl">最高申购额度(直/代销)</div><div class="fc-kpi-val">${fmtQuotaDisplay(maxQ)}</div></div>
+        <div class="fc-kpi"><div class="fc-kpi-lbl">当前申购状态</div><div class="fc-kpi-val">${statusText}</div></div>
         <div class="fc-kpi"><div class="fc-kpi-lbl">近 1 年收益</div><div class="fc-kpi-val">${retNum != null ? (retNum >= 0 ? "+" : "") + retNum.toFixed(2) + "%" : "--"}</div></div>
         <div class="fc-kpi"><div class="fc-kpi-lbl">最新基金规模</div><div class="fc-kpi-val">${scaleNum != null ? scaleNum.toFixed(2) + " 亿" : "--"}</div></div>
       `;
@@ -4613,17 +4570,17 @@
     document.getElementById("closeCompareBtn").addEventListener("click", () => document.getElementById("compareModal").classList.add("hidden"));
     document.getElementById("openCompareBtn").addEventListener("click", () => {
       const rows = [
-        ["代码", i => `<span class="code-badge">${escHtml(i.code)}</span>`],
-        ["名称", i => `<strong>${escHtml(i.name)}</strong>`],
-        ["规模(亿)", i => i.scale != null ? `${escHtml(i.scale)} 亿` : "--"],
+        ["代码", i => `<span class="code-badge">${i.code}</span>`],
+        ["名称", i => `<strong>${i.name}</strong>`],
+        ["规模(亿)", i => i.scale != null ? `${i.scale} 亿` : "--"],
         ["近1年收益", i => fmtSigned(i.return_1y)],
         ["运作费率", i => fmtPct(i.mgmt_custody_fee)],
-        ["代销额度 / 溢价", i => i.agency_limit_text ? escHtml(i.agency_limit_text) : etfPremiumDisplayHtml(i)],
-        ["直销额度 / 成交额", i => i.direct_limit_text ? escHtml(i.direct_limit_text) : (i.turnover != null ? `${escHtml(i.turnover)} 亿` : "--")],
+        ["代销额度 / 溢价", i => i.agency_limit_text || etfPremiumDisplayHtml(i)],
+        ["直销额度 / 成交额", i => i.direct_limit_text || (i.turnover != null ? `${i.turnover} 亿` : "--")],
         ["首年综合成本", i => i.first_year_cost != null ? fmtPct(i.first_year_cost) : "--"]
       ];
       document.getElementById("compareTableWrap").innerHTML = `<table class="cmp-table"><tbody>${
-        rows.map(([l, fn]) => `<tr><th>${escHtml(l)}</th>${state.compare.map(i => `<td>${fn(i)}</td>`).join("")}</tr>`).join("")
+        rows.map(([l, fn]) => `<tr><th>${l}</th>${state.compare.map(i => `<td>${fn(i)}</td>`).join("")}</tr>`).join("")
       }</tbody></table>`;
       document.getElementById("compareModal").classList.remove("hidden");
     });
@@ -4722,44 +4679,39 @@
       const bannerEl = document.getElementById(`${sec}BuyBanner`);
       if (bannerEl) {
         const sigText = state.market && state.market.sentiment ? state.market.sentiment.overall_label : "情绪中性";
-        bannerEl.innerHTML = `<span><strong>今日可买参考：</strong>共 <strong>${buy1kCnt}</strong> 只单日额度 ≥ 1,000 元，其中 <strong>${cheapBuyCnt}</strong> 只同时满足运作费率 ≤ 0.80%。当前信号：<strong>${escHtml(sigText)}</strong></span><span>点击“额度 ≥ 1,000 元”可快速过滤</span>`;
+        bannerEl.innerHTML = `<span><strong>今日可买参考：</strong>共 <strong>${buy1kCnt}</strong> 只单日额度 ≥ 1,000 元，其中 <strong>${cheapBuyCnt}</strong> 只同时满足运作费率 ≤ 0.80%。当前信号：<strong>${sigText}</strong></span><span>点击“额度 ≥ 1,000 元”可快速过滤</span>`;
       }
       const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
       if (cfg.page > totalPages) cfg.page = totalPages;
       if (cfg.page < 1) cfg.page = 1;
       const items = filtered.slice((cfg.page - 1) * PAGE_SIZE, cfg.page * PAGE_SIZE);
       const tbody = document.getElementById(`${sec}Body`);
-      const safeSec = sec === "sp500" ? "sp500" : "nasdaq";
       tbody.innerHTML = items.length ? items.map(item => {
         const isFav = isRowFav(item), isCmp = state.compare.some(x => x.code === item.code);
-        const safeCode = escHtml(item.code);
-        const safeCCode = escHtml(item.c_code);
-        const safeName = escHtml(item.name || "--");
         const directLabel = item.direct_source === "manual" ? "已校准" : (item.direct_source === "notice_diff" ? "渠道有差异" : "同代销");
         const directNoteBtn = noteBtnHtml("直销备注", item.direct_note);
-        const agencyLabel = escHtml(item.agency_limit_num === null ? "无代销" : (item.status || "--"));
+        const agencyLabel = item.agency_limit_num === null ? "无代销" : (item.status || "--");
         const agencyNoteBtn = noteBtnHtml("代销备注", item.agency_note);
-        const rawNoticeUrl = item.notice_url || `https://fundf10.eastmoney.com/jjgg_${encodeURIComponent(item.code || "")}_5.html`;
-        const noticeUrl = escHtml(safeHttpUrl(rawNoticeUrl));
+        const noticeUrl = item.notice_url || `https://fundf10.eastmoney.com/jjgg_${item.code}_5.html`;
         const scaleVal = item.scale != null && !Number.isNaN(Number(item.scale)) ? Number(item.scale).toFixed(2) : "--";
         const cCopyBtn = item.c_code && item.c_code !== "--"
-          ? `<button class="copy-code-btn" data-copy="${safeCCode}" type="button" title="点击复制C类代码">C: ${safeCCode}</button>`
+          ? `<button class="copy-code-btn" data-copy="${item.c_code}" type="button" title="点击复制C类代码">C: ${item.c_code}</button>`
           : "";
         return `<tr>
           <td class="col-opt"><div class="row-actions">
-            <button class="star-btn ${isFav ? "starred" : ""}" data-fav="${safeCode}" type="button"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></button>
-            <button class="cmp-btn ${isCmp ? "active" : ""}" data-cmp-sec="${safeSec}" data-cmp-code="${safeCode}" type="button">${isCmp ? "已选" : "+对比"}</button>
-            <button class="trend-btn" data-trend-sec="${safeSec}" data-trend-code="${safeCode}" type="button" title="查看市值、额度与规模走势"><svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>走势</button>
+            <button class="star-btn ${isFav ? "starred" : ""}" data-fav="${item.code}" type="button"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></button>
+            <button class="cmp-btn ${isCmp ? "active" : ""}" data-cmp-sec="${sec}" data-cmp-code="${item.code}" type="button">${isCmp ? "已选" : "+对比"}</button>
+            <button class="trend-btn" data-trend-sec="${sec}" data-trend-code="${item.code}" type="button" title="查看市值、额度与规模走势"><svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>走势</button>
           </div></td>
-          <td class="col-code-a num"><a class="code-badge" href="${noticeUrl}" target="_blank" rel="noopener">${safeCode}</a></td>
-          <td class="col-code-c num">${item.c_code !== "--" ? `<span class="code-c">${safeCCode}</span>` : `<span style="color:var(--text-3)">--</span>`}</td>
+          <td class="col-code-a num"><a class="code-badge" href="${noticeUrl}" target="_blank" rel="noopener">${item.code}</a></td>
+          <td class="col-code-c num">${item.c_code !== "--" ? `<span class="code-c">${item.c_code}</span>` : `<span style="color:var(--text-3)">--</span>`}</td>
           <td class="col-name">
-            <a class="fund-link" href="${noticeUrl}" target="_blank" rel="noopener">${safeName}</a>
+            <a class="fund-link" href="${noticeUrl}" target="_blank" rel="noopener">${item.name || "--"}</a>
             <div class="name-sub-mobile">
-              <button class="mobile-compact-fav ${isFav ? "starred" : ""}" data-fav="${safeCode}" type="button" title="${isFav ? "取消收藏" : "收藏"}"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></button>
-              <button class="copy-code-btn" data-copy="${safeCode}" type="button" title="点击复制基金代码">${safeCode}</button>
+              <button class="mobile-compact-fav ${isFav ? "starred" : ""}" data-fav="${item.code}" type="button" title="${isFav ? "取消收藏" : "收藏"}"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></button>
+              <button class="copy-code-btn" data-copy="${item.code}" type="button" title="点击复制基金代码">${item.code}</button>
               ${cCopyBtn}
-              <button class="trend-btn" data-trend-sec="${safeSec}" data-trend-code="${safeCode}" type="button" title="查看走势"><svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>走势</button>
+              <button class="trend-btn" data-trend-sec="${sec}" data-trend-code="${item.code}" type="button" title="查看走势"><svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>走势</button>
             </div>
           </td>
           <td class="col-mobile-quota">
@@ -4774,10 +4726,10 @@
           <td class="col-opfee num"><strong>${fmtPct(item.mgmt_custody_fee)}</strong><span class="sub-line">管${fmtPct(item.mgmt_fee)}+托${fmtPct(item.custody_fee)}</span></td>
           <td class="col-1ycost num"><strong>${fmtPct(item.first_year_cost)}</strong><span class="sub-line">申${fmtPct(item.purchase_fee)}·服${fmtPct(item.service_fee)}</span></td>
           <td class="col-agency num">${limitBadge(item.agency_limit_text, item.agency_limit_num, "agency")}<span class="sub-line">${agencyLabel}${agencyNoteBtn}</span></td>
-          <td class="col-direct num">${limitBadge(item.direct_limit_text, item.direct_limit_num, item.direct_source)}<span class="sub-line">${escHtml(directLabel)}${directNoteBtn}</span></td>
+          <td class="col-direct num">${limitBadge(item.direct_limit_text, item.direct_limit_num, item.direct_source)}<span class="sub-line">${directLabel}${directNoteBtn}</span></td>
           <td class="col-notice num" style="white-space:nowrap;">${
             item.notice_date
-              ? `<a class="notice-link" href="${noticeUrl}" target="_blank" rel="noopener" data-n-code="${safeCode}" data-n-sec="${safeSec}">${escHtml(item.notice_date)}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg></a>${item.notice_schedule ? `<span class="sub-line" style="color:var(--warn);">${escHtml(item.notice_schedule)}</span>` : ""}`
+              ? `<a class="notice-link" href="${noticeUrl}" target="_blank" rel="noopener" data-n-code="${item.code}" data-n-sec="${sec}">${item.notice_date}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg></a>${item.notice_schedule ? `<span class="sub-line" style="color:var(--warn);">${item.notice_schedule}</span>` : ""}`
               : `<span style="color:var(--text-3);">--</span>`
           }</td>
         </tr>`;
@@ -4847,27 +4799,24 @@
       const tbody = document.getElementById("etfBody");
       tbody.innerHTML = filtered.length ? filtered.map(e => {
         const isFav = state.favs.has(e.code), isCmp = state.compare.some(x => x.code === e.code);
-        const safeCode = escHtml(e.code);
-        const safeName = escHtml(e.name || "--");
-        const rawDetailUrl = e.detail_url || `https://fund.eastmoney.com/${encodeURIComponent(e.code || "")}.html`;
-        const detailUrl = escHtml(safeHttpUrl(rawDetailUrl));
+        const detailUrl = e.detail_url || `https://fund.eastmoney.com/${e.code}.html`;
         const scaleVal = e.scale != null && !Number.isNaN(Number(e.scale)) ? Number(e.scale).toFixed(2) : "--";
         const turnVal = e.turnover != null && !Number.isNaN(Number(e.turnover)) ? Number(e.turnover).toFixed(2) : "--";
         const effP = getEffectivePremium(e);
         const navSub = (e.overnight_applied && e.estimated_nav != null)
-          ? `估净 ${escHtml(e.estimated_nav)} / 净值 ${escHtml(e.nav ?? "--")} (${escHtml(e.nav_date || "--")})`
-          : `净值 ${escHtml(e.nav ?? "--")} (${escHtml(e.nav_date || "--")})`;
+          ? `估净 ${e.estimated_nav} / 净值 ${e.nav ?? "--"} (${e.nav_date || "--"})`
+          : `净值 ${e.nav ?? "--"} (${e.nav_date || "--"})`;
         return `<tr>
           <td class="etf-col-opt"><div class="row-actions">
-            <button class="star-btn ${isFav ? "starred" : ""}" data-fav="${safeCode}" type="button"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></button>
-            <button class="cmp-btn ${isCmp ? "active" : ""}" data-etf-cmp="${safeCode}" type="button">${isCmp ? "已选" : "+对比"}</button>
+            <button class="star-btn ${isFav ? "starred" : ""}" data-fav="${e.code}" type="button"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></button>
+            <button class="cmp-btn ${isCmp ? "active" : ""}" data-etf-cmp="${e.code}" type="button">${isCmp ? "已选" : "+对比"}</button>
           </div></td>
-          <td class="etf-col-code num"><a class="code-badge" href="${detailUrl}" target="_blank" rel="noopener">${safeCode}</a></td>
+          <td class="etf-col-code num"><a class="code-badge" href="${detailUrl}" target="_blank" rel="noopener">${e.code}</a></td>
           <td class="etf-col-name">
-            <a class="fund-link" href="${detailUrl}" target="_blank" rel="noopener">${safeName}</a>
+            <a class="fund-link" href="${detailUrl}" target="_blank" rel="noopener">${e.name || "--"}</a>
             <div class="name-sub-mobile">
-              <button class="mobile-compact-fav ${isFav ? "starred" : ""}" data-fav="${safeCode}" type="button" title="${isFav ? "取消收藏" : "收藏"}"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></button>
-              <button class="copy-code-btn" data-copy="${safeCode}" type="button" title="点击复制代码">${safeCode}</button>
+              <button class="mobile-compact-fav ${isFav ? "starred" : ""}" data-fav="${e.code}" type="button" title="${isFav ? "取消收藏" : "收藏"}"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></button>
+              <button class="copy-code-btn" data-copy="${e.code}" type="button" title="点击复制代码">${e.code}</button>
             </div>
           </td>
           <td class="etf-col-mobile">
@@ -4877,14 +4826,14 @@
               <div class="mobile-quota-line"><span class="mobile-quota-lbl">涨跌</span>${fmtSigned(e.chg_pct)}</div>
             </div>
           </td>
-          <td class="etf-col-index" style="color:var(--text-2);">${escHtml(e.index || "--")}</td>
+          <td class="etf-col-index" style="color:var(--text-2);">${e.index || "--"}</td>
           <td class="etf-col-scale num">${scaleVal}</td>
           <td class="etf-col-ret1y num">${miniRetHtml(e.return_1y)}</td>
           <td class="etf-col-chg num">${fmtSigned(e.chg_pct)}</td>
           <td class="etf-col-fee num">${fmtPct(e.mgmt_custody_fee)}</td>
           <td class="etf-col-prem num">${etfPremiumDisplayHtml(e)}</td>
           <td class="etf-col-turn num">${turnVal}</td>
-          <td class="etf-col-nav num" style="white-space:nowrap;"><strong>${escHtml(e.price ?? "--")}</strong><span class="sub-line">${navSub}</span></td>
+          <td class="etf-col-nav num" style="white-space:nowrap;"><strong>${e.price ?? "--"}</strong><span class="sub-line">${navSub}</span></td>
         </tr>`;
       }).join("") : `<tr><td colspan="12" style="text-align:center;color:var(--text-3);padding:36px;">运行一次 Update QDII Fund Data 后即显示场内 ETF</td></tr>`;
       tbody.querySelectorAll("[data-copy]").forEach(b => b.addEventListener("click", () => copyText(b.dataset.copy, b)));
@@ -4898,41 +4847,37 @@
     function renderHomeExtras() {
       // 主动型 TOP 5
       const top5 = state.raw.active_top5 || [];
-      document.getElementById("activeTop5List").innerHTML = top5.length ? top5.map(f => {
-        const rankNum = Number.isFinite(Number(f.rank)) ? Math.max(0, Math.min(99, parseInt(f.rank, 10))) : 0;
-        return `
-        <a class="top5-item" href="${escHtml(safeHttpUrl(f.url))}" target="_blank" rel="noopener">
+      document.getElementById("activeTop5List").innerHTML = top5.length ? top5.map(f => `
+        <a class="top5-item" href="${f.url || "#"}" target="_blank" rel="noopener">
           <div style="display:flex;align-items:center;gap:12px;min-width:0;">
-            <span class="rank-badge rank-${rankNum}">${rankNum}</span>
+            <span class="rank-badge rank-${f.rank}">${f.rank}</span>
             <div style="min-width:0;">
-              <div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escHtml(f.name || "--")}</div>
-              <div style="font-size:11.5px;color:var(--text-3);margin-top:2px;">${escHtml(f.code || "--")} · 规模 ${escHtml(f.scale ?? "--")}亿 · 限额 ${escHtml(f.limit_text || "--")}</div>
+              <div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${f.name || "--"}</div>
+              <div style="font-size:11.5px;color:var(--text-3);margin-top:2px;">${f.code || "--"} · 规模 ${f.scale ?? "--"}亿 · 限额 ${f.limit_text || "--"}</div>
             </div>
           </div>
           <div class="num" style="font-size:15px;">${fmtSigned(f.return_1y)}</div>
         </a>
-      `;
-      }).join("") : `<div style="color:var(--text-3);font-size:13px;padding:20px 0;text-align:center;">运行 Update QDII Fund Data 后自动生成主动 TOP 5</div>`;
+      `).join("") : `<div style="color:var(--text-3);font-size:13px;padding:20px 0;text-align:center;">运行 Update QDII Fund Data 后自动生成主动 TOP 5</div>`;
 
       // 场内 ETF 溢价预警卡片墙
       const etfs = state.raw.etfs || [];
       document.getElementById("etfWarnGrid").innerHTML = etfs.length ? etfs.map(e => {
         const effP = getEffectivePremium(e);
-        const p = Number(effP ?? 0) || 0;
+        const p = effP ?? 0;
         const barW = Math.min(100, Math.max(4, Math.abs(p) * 10));
         const barCol = p >= 3 ? "#dc2626" : (p >= 1 ? "#f59e0b" : "#16a34a");
-        const retVal = e.return_1y != null && Number.isFinite(Number(e.return_1y)) ? Number(e.return_1y) : null;
         return `
           <div class="card hoverable warn-card">
             <div class="warn-head">
-              <div><a class="code-badge" href="${escHtml(safeHttpUrl(e.detail_url))}" target="_blank" rel="noopener">${escHtml(e.code)}</a><div class="warn-name" style="margin-top:5px;">${escHtml(e.name)}</div></div>
+              <div><a class="code-badge" href="${e.detail_url}" target="_blank" rel="noopener">${e.code}</a><div class="warn-name" style="margin-top:5px;">${e.name}</div></div>
               <div style="text-align:right;"><div class="warn-prem">${premRiskBadge(effP)}</div>${etfOvernightSubHtml(e)}</div>
             </div>
             <div class="warn-bar-bg"><div class="warn-bar-fill" style="width:${barW}%;background:${barCol};"></div></div>
             <div class="warn-meta">
-              <span>近1年 <strong>${retVal != null ? (retVal > 0 ? "+" : "") + retVal + "%" : "--"}</strong></span>
-              <span>规模 <strong>${escHtml(e.scale ?? "--")} 亿</strong></span>
-              <span>成交 <strong>${escHtml(e.turnover ?? "--")} 亿</strong></span>
+              <span>近1年 <strong>${e.return_1y != null ? (e.return_1y > 0 ? "+" : "") + e.return_1y + "%" : "--"}</strong></span>
+              <span>规模 <strong>${e.scale ?? "--"} 亿</strong></span>
+              <span>成交 <strong>${e.turnover ?? "--"} 亿</strong></span>
               <span>费率 <strong>${fmtPct(e.mgmt_custody_fee)}</strong></span>
             </div>
           </div>
@@ -5074,17 +5019,9 @@
         document.getElementById("navSp500Count").textContent = state.raw.sp500.length;
         document.getElementById("navEtfCount").textContent = state.raw.etfs.length;
 
-        ["etfSelect", "homeEtfSelect"].forEach(selId => {
-          const sel = document.getElementById(selId);
-          if (!sel) return;
-          sel.textContent = "";
-          state.raw.etfs.forEach(e => {
-            const opt = document.createElement("option");
-            opt.value = String(e.code ?? "");
-            opt.textContent = `${e.code ?? ""} ${e.name ?? ""}`.trim();
-            sel.appendChild(opt);
-          });
-        });
+        const opts = state.raw.etfs.map(e => `<option value="${e.code}">${e.code} ${e.name}</option>`).join("");
+        document.getElementById("etfSelect").innerHTML = opts;
+        document.getElementById("homeEtfSelect").innerHTML = opts;
 
         if (state.page === "home" || state.pageInited.home) renderHomeExtras();
         if (state.pageInited.nasdaq) renderFundSection("nasdaq");
@@ -5259,22 +5196,21 @@
 
         // 复盘与红绿灯（先标普、后纳指）
         document.getElementById("recapSpxHeadline").textContent = spxCommentary.headline || "";
-        document.getElementById("recapSpxBody").innerHTML = (Array.isArray(spxCommentary.paragraphs) ? spxCommentary.paragraphs : []).map(p => `<p>${escHtml(p)}</p>`).join("");
+        document.getElementById("recapSpxBody").innerHTML = (Array.isArray(spxCommentary.paragraphs) ? spxCommentary.paragraphs : []).map(p => `<p>${p}</p>`).join("");
         document.getElementById("recapHeadline").textContent = commentary.headline || "";
-        document.getElementById("recapBody").innerHTML = (Array.isArray(commentary.paragraphs) ? commentary.paragraphs : []).map(p => `<p>${escHtml(p)}</p>`).join("");
-        document.getElementById("mag7Row").innerHTML = mag7.map(mItem => `<span class="mag7-chip">${escHtml(mItem.name || mItem.symbol || "--")} ${fmtSigned(mItem.chg_pct)}</span>`).join("");
+        document.getElementById("recapBody").innerHTML = (Array.isArray(commentary.paragraphs) ? commentary.paragraphs : []).map(p => `<p>${p}</p>`).join("");
+        document.getElementById("mag7Row").innerHTML = mag7.map(mItem => `<span class="mag7-chip">${mItem.name || mItem.symbol || "--"} ${fmtSigned(mItem.chg_pct)}</span>`).join("");
         const banner = document.getElementById("overallLight");
-        const lightKey = ["green", "yellow", "red"].includes(sentiment.overall_light) ? sentiment.overall_light : "yellow";
+        const lightKey = sentiment.overall_light || "yellow";
         banner.className = `light-banner ${lightKey}`;
-        banner.innerHTML = `<span class="dot ${lightKey}"></span><span>${escHtml(sentiment.overall_label || "数据加载完成")}</span>`;
+        banner.innerHTML = `<span class="dot ${lightKey}"></span><span>${sentiment.overall_label || "数据加载完成"}</span>`;
         document.getElementById("sentimentList").innerHTML = (Array.isArray(sentiment.indicators) ? sentiment.indicators : []).map(ind => {
           const indName = ind.name || "--";
           const indTip = ind.tip || SENTIMENT_TIPS[indName] || ind.detail || "";
-          const indLight = ["green", "yellow", "red"].includes(ind.light) ? ind.light : "yellow";
           return `
           <div class="sentiment-row">
-            <div><div class="s-name">${escHtml(indName)}${tipBtnHtml(indName, indTip)}</div><div class="s-desc" title="${escAttr(ind.rule || "")}">${escHtml(ind.detail || "")}</div></div>
-            <div class="s-right"><span class="s-val">${escHtml(ind.value_text ?? "--")}</span><span class="s-badge"><span class="dot ${indLight}"></span>${escHtml(ind.status_text || "--")}</span></div>
+            <div><div class="s-name">${indName}${tipBtnHtml(indName, indTip)}</div><div class="s-desc" title="${escAttr(ind.rule || "")}">${ind.detail || ""}</div></div>
+            <div class="s-right"><span class="s-val">${ind.value_text ?? "--"}</span><span class="s-badge"><span class="dot ${ind.light || "yellow"}"></span>${ind.status_text || "--"}</span></div>
           </div>
         `;
         }).join("");
