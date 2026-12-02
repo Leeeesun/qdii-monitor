@@ -42,5 +42,16 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add data/funds.json data/fees_cache.json
-          git diff --cached --quiet || git commit -m "chore: update fund data [skip ci]"
-          git push
+          if [ -f data/etf_history.json ]; then
+            git add data/etf_history.json
+          fi
+          if [ -f data/fund_history.json ]; then
+            git add data/fund_history.json
+          fi
+          if git diff --staged --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "chore: update QDII fund data ($(date -u +'%Y-%m-%d %H:%M UTC'))"
+            git pull --rebase
+            git push
+          fi
