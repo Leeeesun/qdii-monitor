@@ -28,6 +28,26 @@ LIMIT_TITLE_KWS = [
     "金额限制", "限制申购", "申购上限", "限额", "节假日"
 ]
 
+# P0-1: 兼容动宾分离句式（如“关于暂停<基金全称>申购业务的公告”）
+LIMIT_TITLE_RE = re.compile(
+    r"(?:暂停|恢复|限制|调整)[^，。；]{0,60}?(?:申购|定投|定期定额)"
+)
+
+# 排除非额度类公告（终止/暂停/新增单个销售机构合作、系统维护、基金合同修订、费率优惠、申购起点等）
+NON_QUOTA_TITLE_PATTERNS = (
+    re.compile(r"(?:终止|解除|停止)[^，。；]{0,40}?(?:基金销售|销售机构|代销机构|销售业务|代销业务|合作)"),
+    re.compile(r"取消[^，。；]{0,40}?(?:基金销售|销售业务|代销业务|合作|代销资格|销售资格)"),
+    re.compile(
+        r"(?:暂停|停止)[^，。；]{0,40}?(?:"
+        r"(?:基金销售(?:有限)?公司|证券股份(?:有限)?公司|银行股份(?:有限)?公司)[^，。；]{0,20}?(?:办理|相关销售业务|销售业务|代销业务|合作)"
+        r"|(?:部分基金销售机构|基金销售机构|销售机构)[^，。；]{0,20}?(?:相关销售业务|销售业务|代销业务|合作|办理[^，。；]{0,15}?(?:销售业务|代销业务))"
+        r")"
+    ),
+    re.compile(r"(?:增加|新增)[^，。；]{0,40}?(?:销售机构|代销机构)"),
+    re.compile(r"(?:系统维护|系统升级|服务器维护|网上交易系统(?:服务|维护|升级|暂停)|服务提示|客服电话|人工服务|投顾服务|交易系统维护)"),
+    re.compile(r"(?:基金合同|托管协议|招募说明书|产品资料概要|季度报告|中期报告|年度报告|费率优惠|费率调整|调整费率|投资起点|申购起点|最低申购|单笔最低|估值调整)"),
+)
+
 TRACKED_ETFS = [
     {"code": "159509", "mkt": "sz", "name": "景顺长城纳斯达克科技ETF(QDII)", "index": "纳斯达克科技市值加权", "symbol": "QQQ"},
     {"code": "159501", "mkt": "sz", "name": "嘉实纳斯达克100ETF(QDII)", "index": "纳斯达克100", "symbol": "QQQ"},
@@ -106,6 +126,20 @@ def _is_redemption_only_title(title):
         "赎回" in t
         and not any(k in t for k in ("申购", "限额", "大额", "定投", "定期定额"))
     )
+
+
+def _is_non_quota_title(title):
+    t = str(title or "")
+    if not t or _is_redemption_only_title(t):
+        return True
+    return any(p.search(t) for p in NON_QUOTA_TITLE_PATTERNS)
+
+
+def is_limit_notice_title(title):
+    t = str(title or "")
+    if not t or _is_non_quota_title(t):
+        return False
+    return any(k in t for k in LIMIT_TITLE_KWS) or bool(LIMIT_TITLE_RE.search(t))
 
 
 def _date_diff_days(d1_str, d2_str):
@@ -351,11 +385,106 @@ def extract_channel_limits(text, share_class=""):
     return out
 
 
+def analyze_notice_suspend_semantics(text, title="", channel_limits=None, is_holiday_suspend=False):
+    """分析非节假日公告的暂停与渠道开放语义。
+
+    - is_full_suspend: 正文/标题含全渠道暂停申购语义、无金额限制、且无渠道限定时置 True。
+    - direct_open_on_agency_suspend: 仅当公告显式写出“代销/非直销暂停而直销保留额度”
+      或显式宣布“恢复直销申购”时置 True，供代销暂停时作为唯一允许走 notice_diff 的门控。
+    """
+    if is_holiday_suspend:
+        return {"is_full_suspend": False, "direct_open_on_agency_suspend": False}
+
+    clean_title = re.sub(r"\s+", "", str(title or ""))
+    clean_body = re.sub(r"\s+", "", str(text or ""))
+    ch = channel_limits or {}
+
+    # 剔除公告标准表格里的固定表头文案（如“暂停（大额）申购的原因说明”、“是否暂停/恢复（大额）申购”）
+    body_no_boiler = re.sub(r"暂停(?:/恢复)?[（(]大额[)）](?:申购|定投|定期定额)", "", clean_body)
+    body_no_boiler = re.sub(r"是否暂停/恢复[^。；\n]{0,30}", "", body_no_boiler)
+
+    title_has_suspend = bool(re.search(r"暂停(?!大额)[^，。；]{0,60}?(?:申购|定投|定期定额)", clean_title))
+    body_has_suspend = bool(
+        re.search(r"暂停申购起始日|暂停(?!大额)[^，。；]{0,50}?(?:的)?(?:申购|定期定额)", body_no_boiler)
+    )
+    title_is_limit_or_resume = bool(
+        re.search(
+            r"(?:大额申购|暂停大额|调整大额|申购限额|金额限制|限制申购|申购上限|限额|恢复[^，。；]{0,60}?(?:申购|定投|定期定额))",
+            clean_title,
+        )
+    )
+    has_channel_qualifier_in_title = any(k in clean_title for k in ("直销", "代销", "非直销", "电子交易平台"))
+    has_channel_restrict_in_body = bool(
+        re.search(
+            r"(?:仅(?:在|限|对|涉及在?)?(?:本公司)?(?:直销|代销|非直销)|在(?:本公司)?(?:直销|代销|非直销)[^。；]{0,20}?暂停(?!大额))",
+            body_no_boiler,
+        )
+    )
+    has_any_limit_amt = any(ch.get(k) is not None for k in ("direct", "agency", "default"))
+
+    is_full_suspend = bool(
+        (title_has_suspend or body_has_suspend)
+        and not title_is_limit_or_resume
+        and not has_any_limit_amt
+        and not has_channel_qualifier_in_title
+        and not has_channel_restrict_in_body
+    )
+
+    clauses = [c for c in re.split(r"[。；]", body_no_boiler) if c]
+    non_future_clauses = [c for c in clauses if not re.search(r"另行公告|另行通知|另行公布|具体时间将", c)]
+
+    agency_paused_explicit = any(
+        re.search(
+            r"(?:(?:代销|非直销|其他销售机构)[^。；]{0,35}?暂停(?!大额)[^。；]{0,25}?(?:申购|定投|定期定额|相关业务|上述业务)"
+            r"|暂停(?!大额)[^。；]{0,35}?(?:代销|非直销|其他销售机构)[^。；]{0,25}?(?:申购|定投|定期定额|相关业务|上述业务)"
+            r"|仅(?:在|限|对)?(?:代销|非直销)[^。；]{0,25}?暂停(?!大额))",
+            c,
+        )
+        for c in non_future_clauses
+    )
+    direct_retained_explicit = bool(ch.get("direct")) and any(
+        re.search(r"(?<!非)直销", c)
+        and not re.search(
+            r"(?:(?<!非)直销[^，。；]{0,25}?暂停(?!大额)|暂停(?!大额)[^，。；]{0,25}?(?<!非)直销)",
+            c,
+        )
+        for c in non_future_clauses
+    )
+
+    title_resume_direct = bool(
+        re.search(r"(?:恢复[^，。；]{0,40}?(?<!非)直销|(?<!非)直销[^，。；]{0,40}?恢复)[^，。；]{0,60}?(?:申购|定投|定期定额)", clean_title)
+        and not re.search(r"(?:暂停(?!大额)[^，。；]{0,40}?(?<!非)直销|(?<!非)直销[^，。；]{0,40}?暂停(?!大额))", clean_title)
+    )
+    body_resume_direct = any(
+        re.search(
+            r"(?:恢复[^。；]{0,35}?(?<!非)直销|(?<!非)直销[^。；]{0,35}?恢复)[^。；]{0,60}?(?:办理)?(?:申购|定投|定期定额)",
+            c,
+        )
+        and not re.search(r"暂停(?!大额)", c)
+        for c in non_future_clauses
+    )
+
+    direct_open_on_agency_suspend = bool(
+        not is_full_suspend
+        and (
+            (agency_paused_explicit and direct_retained_explicit)
+            or title_resume_direct
+            or body_resume_direct
+        )
+    )
+
+    return {
+        "is_full_suspend": is_full_suspend,
+        "direct_open_on_agency_suspend": direct_open_on_agency_suspend,
+    }
+
+
 def _empty_notice():
     return {
         "title": "", "date": "", "has_channel_diff": False, "parsed_limit": None,
         "channel_limits": {"direct": None, "agency": None, "default": None, "direct_any": None},
         "effective_date": "", "resume_date": "", "no_further_notice": False, "is_holiday_suspend": False,
+        "is_full_suspend": False, "direct_open_on_agency_suspend": False,
         "quota_title": "", "quota_date": "", "quota_effective_date": "",
         "holiday_title": "", "holiday_date": "", "holiday_effective_date": "",
         "holiday_resume_date": "", "holiday_no_further_notice": False
@@ -405,7 +534,7 @@ def fetch_latest_limit_notice(code, share_class, notices_cache, need_body=False,
             checked_matches = 0
             for item in items:
                 title = item.get("TITLE", "")
-                if not any(k in title for k in LIMIT_TITLE_KWS) or _is_redemption_only_title(title):
+                if not is_limit_notice_title(title):
                     continue
                 art_code = item.get("ID", "")
                 if art_code and art_code in seen_art_codes:
@@ -419,6 +548,12 @@ def fetch_latest_limit_notice(code, share_class, notices_cache, need_body=False,
                 parsed_limit = extract_limit_from_text(body, share_class)
                 channel_limits = extract_channel_limits(body, share_class)
                 sched = extract_schedule_from_text(body, title, pub_date)
+                sem = analyze_notice_suspend_semantics(
+                    body,
+                    title=title,
+                    channel_limits=channel_limits,
+                    is_holiday_suspend=sched["is_holiday_suspend"],
+                )
                 has_diff = (
                     "直销" in title or "代销" in title or "非直销" in title
                     or channel_limits["direct"] is not None
@@ -434,6 +569,8 @@ def fetch_latest_limit_notice(code, share_class, notices_cache, need_body=False,
                     "resume_date": sched["resume_date"],
                     "no_further_notice": sched["no_further_notice"],
                     "is_holiday_suspend": sched["is_holiday_suspend"],
+                    "is_full_suspend": sem["is_full_suspend"],
+                    "direct_open_on_agency_suspend": sem["direct_open_on_agency_suspend"],
                 }
                 if latest_item is None or (entry["date"] and entry["date"] > latest_item["date"]):
                     latest_item = entry
@@ -475,6 +612,8 @@ def fetch_latest_limit_notice(code, share_class, notices_cache, need_body=False,
         out["has_channel_diff"] = quota_item["has_channel_diff"]
         out["parsed_limit"] = quota_item["parsed_limit"]
         out["channel_limits"] = quota_item["channel_limits"]
+        out["is_full_suspend"] = quota_item["is_full_suspend"]
+        out["direct_open_on_agency_suspend"] = quota_item["direct_open_on_agency_suspend"]
         out["quota_title"] = quota_item["title"]
         out["quota_date"] = quota_item["date"]
         out["quota_effective_date"] = quota_item["effective_date"]
@@ -933,7 +1072,11 @@ def resolve_fund_quota(
         k in quota_title for k in ("大额申购", "暂停大额", "申购限额", "金额限制", "限制申购", "申购上限", "限额", "恢复申购")
     )
     need_empty_status_supplement = (
-        raw_status_empty and agency_num == 0 and quota_effective and quota_is_limit_only
+        raw_status_empty
+        and agency_num == 0
+        and quota_effective
+        and quota_is_limit_only
+        and not notice.get("is_full_suspend")
     )
 
     if need_notice_body:
@@ -1131,6 +1274,16 @@ def resolve_fund_quota(
     ch_default = ch.get("default") if quota_effective else None
     ch_direct_any = ch.get("direct_any") if quota_effective else None
     direct_notice_title = quota_title or notice.get("title") or ""
+    is_full_suspend = bool(notice.get("is_full_suspend")) if quota_effective else False
+    direct_explicit_num = ch_direct or (
+        999999999 if (quota_effective and notice.get("parsed_limit") == 999999999) else None
+    )
+    allow_direct_on_agency_suspend = bool(
+        quota_effective
+        and not is_full_suspend
+        and notice.get("direct_open_on_agency_suspend")
+        and direct_explicit_num
+    )
 
     ov_direct = direct_overrides.get(code)
     if ov_direct is not None and ov_direct.get("limit_num") is None:
@@ -1142,10 +1295,15 @@ def resolve_fund_quota(
     elif in_holiday_pause:
         direct_num, direct_text = 0, "暂停申购"
         direct_source, direct_note = "same_as_agency", "节假日/临时暂停，直销同为暂停"
-    elif (agency_num == 0 or agency_num_raw == 0) and not ch_direct:
-        # 暂停：代销暂停时直销同为暂停，不再输出“渠道有差异(见公告)”
-        direct_num, direct_text = 0, "暂停申购"
-        direct_source, direct_note = "same_as_agency", "代销暂停，直销同为暂停"
+    elif agency_num == 0 or agency_num_raw == 0:
+        if allow_direct_on_agency_suspend:
+            direct_num = direct_explicit_num
+            direct_text = "不限额(见公告)" if direct_num == 999999999 else f"{direct_num:,} 元"
+            direct_source, direct_note = "notice_diff", direct_notice_title
+        else:
+            # P0-2: 代销暂停时直销默认同为暂停，仅当最新公告显式写明代销暂停且直销保留/恢复直销申购时才允许 notice_diff
+            direct_num, direct_text = 0, "暂停申购"
+            direct_source, direct_note = "same_as_agency", "代销暂停，直销同为暂停"
     elif ch_direct:
         direct_num = ch_direct
         direct_text = "不限额(见公告)" if direct_num == 999999999 else f"{direct_num:,} 元"
@@ -1183,6 +1341,34 @@ def resolve_fund_quota(
         "resume_date": res_date_out,
         "notice_schedule": notice_schedule,
     }
+
+
+def compute_fund_history_quota(quota):
+    """计算 fund_history.json 当日额度与状态（暂停/封闭状态的基金不记 open）。"""
+    status_str = str((quota or {}).get("status") or "")
+    agency_num = (quota or {}).get("agency_limit_num")
+    direct_num = (quota or {}).get("direct_limit_num")
+    norm_a = (
+        agency_num
+        if isinstance(agency_num, (int, float))
+        and not isinstance(agency_num, bool)
+        and math.isfinite(agency_num)
+        and agency_num > 0
+        else 0
+    )
+    norm_d = (
+        direct_num
+        if isinstance(direct_num, (int, float))
+        and not isinstance(direct_num, bool)
+        and math.isfinite(direct_num)
+        and direct_num > 0
+        else 0
+    )
+    if "暂停" in status_str or "封闭" in status_str:
+        return 0, "stop"
+    max_quota_val = int(max(norm_a, norm_d))
+    quota_status = "open" if max_quota_val > 0 else "stop"
+    return max_quota_val, quota_status
 
 
 def main():
@@ -1334,10 +1520,7 @@ def main():
 
         agency_num = quota["agency_limit_num"]
         direct_num = quota["direct_limit_num"]
-        norm_a = agency_num if isinstance(agency_num, (int, float)) and agency_num > 0 else 0
-        norm_d = direct_num if isinstance(direct_num, (int, float)) and direct_num > 0 else 0
-        max_quota_val = int(max(norm_a, norm_d))
-        quota_status = "open" if max_quota_val > 0 else "stop"
+        max_quota_val, quota_status = compute_fund_history_quota(quota)
         latest_nav_val = safe_float(row.get("单位净值"), 4)
         nav_date_str = str(row["日期"]) if pd.notna(row["日期"]) else ""
         fund_history[code] = update_fund_history_entry(
