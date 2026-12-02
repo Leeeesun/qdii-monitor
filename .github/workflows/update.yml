@@ -7,37 +7,77 @@ on:
     #- cron: "30 15 * * *"
   workflow_dispatch:
 
-permissions:
-  contents: write
+permissions: {}
 
 concurrency:
   group: update-qdii-fund-data
   cancel-in-progress: false
 
 jobs:
-  update:
+  fetch:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
           cache: pip
-          cache-dependency-path: .github/workflows/update.yml
+          cache-dependency-path: requirements-funds.txt
 
-      - name: Install dependencies
-        run: pip install akshare pandas requests beautifulsoup4
+      - name: Install locked dependencies with hash verification
+        run: python -m pip install --require-hashes -r requirements-funds.txt
 
       - name: Fetch fund quota and fee data
         env:
           FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
         run: python scripts/fetch_funds.py
 
-      - name: Commit and push if changed
+      - name: Collect fetched JSON artifacts
+        run: |
+          mkdir -p _artifact_data
+          cp data/funds.json _artifact_data/
+          for f in fees_cache.json etf_history.json fund_history.json; do
+            if [ -f "data/$f" ]; then
+              cp "data/$f" _artifact_data/
+            fi
+          done
+
+      - name: Upload fetched data artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: qdii-funds-data
+          path: _artifact_data/
+          retention-days: 1
+          if-no-files-found: error
+
+  commit:
+    needs: fetch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Download fetched data artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: qdii-funds-data
+          path: _artifact_data
+
+      - name: Validate JSON schema and stage into data/
+        run: |
+          python3 scripts/validate_data_json.py funds _artifact_data data
+          rm -rf _artifact_data
+
+      - name: Commit and push data/ if changed
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
