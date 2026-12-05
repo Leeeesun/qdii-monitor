@@ -276,7 +276,7 @@ def make_indicator(name, value_text, rule, detail, value, green_cond, red_cond, 
     }
 
 
-def generate_rule_commentary(summary, mag7_list, overall_light, ndx_dd, ma200_bias, tnx_chg_bp):
+def generate_rule_commentary(summary, mag7_list, overall_light, ndx_dd, ma200_bias, tnx_chg_bp, vol_chg=None):
     ndx = summary.get("ndx") or {}
     spx = summary.get("spx") or {}
     ndx_chg = ndx.get("chg_pct") if ndx.get("chg_pct") is not None else 0.0
@@ -300,6 +300,14 @@ def generate_rule_commentary(summary, mag7_list, overall_light, ndx_dd, ma200_bi
         else f"10年期美债收益率上行 {abs(tnx_bp):.1f} bp 至 {tnx_close:.2f}%，对高估值成长股构成一定压制"
     )
 
+    vol_desc = ""
+    if vol_chg is not None:
+        vol_desc = (
+            f"纳指波动率（VXN）上行 {abs(vol_chg):.1f}%，避险情绪有所升温。"
+            if vol_chg > 0
+            else f"纳指波动率（VXN）回落 {abs(vol_chg):.1f}%，避险情绪有所缓和。"
+        )
+
     if ndx_dd_val <= -10:
         pos_desc = f"当前纳指100较近一年高点回撤 {ndx_dd_val:.2f}%，已进入中深度回调区域，左侧分批布局赔率较高。"
     elif ndx_dd_val <= -3:
@@ -310,23 +318,24 @@ def generate_rule_commentary(summary, mag7_list, overall_light, ndx_dd, ma200_bi
     bias_desc = f"指数现价较200日均线乖离率为 {ma200_bias:+.2f}%。" if ma200_bias is not None else "指数200日均线数据暂缺。"
 
     light_map = {
-        "green": "综合情绪亮起绿灯，市场恐慌情绪升温，可重点关注下方高额度、低费率基金适度增加定投额。",
-        "yellow": "综合情绪维持黄灯中性状态，建议按原计划纪律定投，无需情绪化操作。",
-        "red": "综合情绪亮起红灯，市场偏热或乖离偏大，建议维持基础定投或暂停额外加仓。"
+        "green": "综合情绪绿灯，适合适度加投。",
+        "yellow": "综合情绪黄灯，按计划定投即可。",
+        "red": "综合情绪红灯，控制追高节奏。"
     }
+
+    p1 = f"核心驱动：隔夜纳斯达克100指数{dir_word} {abs(ndx_chg):.2f}%（标普500变动 {spx_chg:+.2f}%）。{mag_desc}宏观层面，{rate_desc}。"
+    if vol_desc:
+        p1 += vol_desc
+    p2 = f"位置与观察点：{bias_desc}{pos_desc}{light_map.get(overall_light, light_map['yellow'])}"
 
     return {
         "source": "rule",
         "headline": f"纳指100{dir_word} {abs(ndx_chg):.2f}%，报 {ndx_close:,.2f} 点",
-        "paragraphs": [
-            f"行情概览：隔夜纳斯达克100指数{dir_word} {abs(ndx_chg):.2f}%（标普500变动 {spx_chg:+.2f}%）。{mag_desc}宏观层面，{rate_desc}。",
-            f"技术与水位：{bias_desc}{pos_desc}",
-            f"定投参考：{light_map.get(overall_light, light_map['yellow'])}"
-        ]
+        "paragraphs": [p1, p2]
     }
 
 
-def generate_spx_rule_commentary(summary, mag7_list, overall_light, spx_dd, spx_ma200_bias, tnx_chg_bp):
+def generate_spx_rule_commentary(summary, mag7_list, overall_light, spx_dd, spx_ma200_bias, tnx_chg_bp, vol_chg=None):
     spx = summary.get("spx") or {}
     ndx = summary.get("ndx") or {}
     spx_chg = spx.get("chg_pct") if spx.get("chg_pct") is not None else 0.0
@@ -350,6 +359,14 @@ def generate_spx_rule_commentary(summary, mag7_list, overall_light, spx_dd, spx_
         else f"10年期美债收益率上行 {abs(tnx_bp):.1f} bp 至 {tnx_close:.2f}%，对大盘整体估值构成一定压制"
     )
 
+    vol_desc = ""
+    if vol_chg is not None:
+        vol_desc = (
+            f"VIX 上行 {abs(vol_chg):.1f}%，避险情绪有所升温。"
+            if vol_chg > 0
+            else f"VIX 回落 {abs(vol_chg):.1f}%，避险情绪有所缓和。"
+        )
+
     if spx_dd_val <= -10:
         pos_desc = f"当前标普500较近一年高点回撤 {spx_dd_val:.2f}%，已进入中深度回调区域，左侧分批布局赔率较高。"
     elif spx_dd_val <= -3:
@@ -360,19 +377,20 @@ def generate_spx_rule_commentary(summary, mag7_list, overall_light, spx_dd, spx_
     bias_desc = f"指数现价较200日均线乖离率为 {spx_ma200_bias:+.2f}%。" if spx_ma200_bias is not None else "指数200日均线数据暂缺。"
 
     light_map = {
-        "green": "综合情绪亮起绿灯，市场恐慌情绪升温，可重点关注下方高额度、低费率基金适度增加定投额。",
-        "yellow": "综合情绪维持黄灯中性状态，建议按原计划纪律定投，无需情绪化操作。",
-        "red": "综合情绪亮起红灯，市场偏热或乖离偏大，建议维持基础定投或暂停额外加仓。"
+        "green": "综合情绪绿灯，适合适度加投。",
+        "yellow": "综合情绪黄灯，按计划定投即可。",
+        "red": "综合情绪红灯，控制追高节奏。"
     }
+
+    p1 = f"核心驱动：隔夜标普500指数{dir_word} {abs(spx_chg):.2f}%（纳指100变动 {ndx_chg:+.2f}%）。{mag_desc}宏观层面，{rate_desc}。"
+    if vol_desc:
+        p1 += vol_desc
+    p2 = f"位置与观察点：{bias_desc}{pos_desc}{light_map.get(overall_light, light_map['yellow'])}"
 
     return {
         "source": "rule",
         "headline": f"标普500{dir_word} {abs(spx_chg):.2f}%，报 {spx_close:,.2f} 点",
-        "paragraphs": [
-            f"行情概览：隔夜标普500指数{dir_word} {abs(spx_chg):.2f}%（纳指100变动 {ndx_chg:+.2f}%）。{mag_desc}宏观层面，{rate_desc}。",
-            f"技术与水位：{bias_desc}{pos_desc}",
-            f"定投参考：{light_map.get(overall_light, light_map['yellow'])}"
-        ]
+        "paragraphs": [p1, p2]
     }
 
 
@@ -383,11 +401,19 @@ def generate_ai_commentary(payload, target="ndx"):
     base_url = os.getenv("LLM_BASE_URL", "https://api.deepseek.com/v1").rstrip("/")
     model = os.getenv("LLM_MODEL", "deepseek-chat")
     target_name = "标普500" if target == "spx" else "纳斯达克100"
+    target_focus = (
+        "分析侧重：重点分析宏观利率/美债收益率、大盘权重与板块轮动对标普500的驱动。"
+        if target == "spx"
+        else "分析侧重：重点分析科技/AI 权重股分化、成长估值与波动率变化对纳指100的驱动。"
+    )
 
     prompt = (
         f"你是理性克制的指数基金投研助手。请根据以下最新美股收盘 JSON 数据，撰写今日{target_name}收盘解读。"
-        "要求：输出严格 JSON，包含 headline（20字内标题）和 paragraphs（3段字符串数组：1.行情与权重股/美债驱动 2.技术面与回撤水位 3.定投节奏建议），"
-        "语言简洁客观，不夸张、不荐股、不使用任何 Emoji。\n\n"
+        "要求：输出严格 JSON，包含 headline（22字内标题，优先概括主导驱动与方向）和 paragraphs（2段字符串数组，每段1～2句话：第一段讲核心涨跌原因，第二段讲当前所处位置与后续观察/定投重点）。"
+        "严禁使用 Emoji，严禁使用“综上所述、总而言之、值得注意的是、投资者需要注意”等套话。"
+        "禁止逐条复述面板中已有的指标数值（如 VIX、恐慌贪婪分值、MA200 点位、回撤百分比），仅在解释涨跌原因或位置阶段时引用关键事实。"
+        f"{target_focus}"
+        "语言简洁客观，不夸张、不荐股。\n\n"
         f"数据：{json.dumps(payload, ensure_ascii=False)}"
     )
     try:
@@ -450,6 +476,8 @@ def main():
     vix_prev = float(vix_s.iloc[-2]) if len(vix_s) >= 2 else 0.0
     vix_chg = round((float(vix_s.iloc[-1]) - vix_prev) / vix_prev * 100, 2) if len(vix_s) >= 2 and vix_prev != 0 else None
     vxn_val = round(float(vxn_s.iloc[-1]), 2) if not vxn_s.empty else None
+    vxn_prev = float(vxn_s.iloc[-2]) if len(vxn_s) >= 2 else 0.0
+    vxn_chg = round((float(vxn_s.iloc[-1]) - vxn_prev) / vxn_prev * 100, 2) if len(vxn_s) >= 2 and vxn_prev != 0 else None
     tnx_cur = round(float(tnx_s.iloc[-1]), 2) if not tnx_s.empty else 0.0
     tnx_chg_bp = round(float(tnx_s.iloc[-1] - tnx_s.iloc[-2]) * 100, 1) if len(tnx_s) >= 2 else 0.0
 
@@ -545,7 +573,7 @@ def main():
         "overall_sentiment": overall_label
     }
     commentary = generate_ai_commentary(ai_payload, target="ndx") or generate_rule_commentary(
-        summary, mag7_list, overall_light, ndx_dd_data["current_dd"], ma200_bias, tnx_chg_bp
+        summary, mag7_list, overall_light, ndx_dd_data["current_dd"], ma200_bias, tnx_chg_bp, vol_chg=vxn_chg
     )
     ai_payload_spx = {
         "summary": summary,
@@ -555,7 +583,7 @@ def main():
         "overall_sentiment": overall_label
     }
     commentary_spx = generate_ai_commentary(ai_payload_spx, target="spx") or generate_spx_rule_commentary(
-        summary, mag7_list, overall_light, spx_dd_data["current_dd"], spx_ma200_bias, tnx_chg_bp
+        summary, mag7_list, overall_light, spx_dd_data["current_dd"], spx_ma200_bias, tnx_chg_bp, vol_chg=vix_chg
     )
 
     now_utc = datetime.now(timezone.utc)

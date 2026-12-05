@@ -5074,6 +5074,14 @@
         ? `10年期美债收益率回落 ${Math.abs(tnxBp).toFixed(1)} bp 至 ${tnxClose.toFixed(2)}%，对美股大盘估值形成支撑`
         : `10年期美债收益率上行 ${Math.abs(tnxBp).toFixed(1)} bp 至 ${tnxClose.toFixed(2)}%，对大盘整体估值构成一定压制`;
 
+      const vixChg = summary.vix && summary.vix.chg_pct != null ? Number(summary.vix.chg_pct) : null;
+      let volDesc = "";
+      if (vixChg != null) {
+        volDesc = vixChg > 0
+          ? `VIX 上行 ${Math.abs(vixChg).toFixed(1)}%，避险情绪有所升温。`
+          : `VIX 回落 ${Math.abs(vixChg).toFixed(1)}%，避险情绪有所缓和。`;
+      }
+
       let posDesc;
       if (spxDd <= -10) {
         posDesc = `当前标普500较近一年高点回撤 ${spxDd.toFixed(2)}%，已进入中深度回调区域，左侧分批布局赔率较高。`;
@@ -5093,20 +5101,19 @@
       }
 
       const lightMap = {
-        green: "综合情绪亮起绿灯，市场恐慌情绪升温，可重点关注下方高额度、低费率基金适度增加定投额。",
-        yellow: "综合情绪维持黄灯中性状态，建议按原计划纪律定投，无需情绪化操作。",
-        red: "综合情绪亮起红灯，市场偏热或乖离偏大，建议维持基础定投或暂停额外加仓。"
+        green: "综合情绪绿灯，适合适度加投。",
+        yellow: "综合情绪黄灯，按计划定投即可。",
+        red: "综合情绪红灯，控制追高节奏。"
       };
       const overallLight = sentiment.overall_light || "yellow";
+
+      const p1 = `核心驱动：隔夜标普500指数${dirWord} ${Math.abs(spxChg).toFixed(2)}%（纳指100变动 ${fmtSign(ndxChg)}）。${magDesc}宏观层面，${rateDesc}。` + volDesc;
+      const p2 = `位置与观察点：${biasDesc}${posDesc}${lightMap[overallLight] || lightMap.yellow}`;
 
       return {
         source: "rule",
         headline: `标普500${dirWord} ${Math.abs(spxChg).toFixed(2)}%，报 ${spxClose.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} 点`,
-        paragraphs: [
-          `行情概览：隔夜标普500指数${dirWord} ${Math.abs(spxChg).toFixed(2)}%（纳指100变动 ${fmtSign(ndxChg)}）。${magDesc}宏观层面，${rateDesc}。`,
-          `技术与水位：${biasDesc}${posDesc}`,
-          `定投参考：${lightMap[overallLight] || lightMap.yellow}`
-        ]
+        paragraphs: [p1, p2]
       };
     }
 
