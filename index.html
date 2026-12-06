@@ -4,6 +4,16 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>QDII 监控台 · 美股纳指/标普基金与ETF溢价追踪</title>
+  <link rel="icon" href="/favicon.ico" sizes="any" />
+  <script>
+    (function () {
+      try {
+        if (localStorage.getItem("qdii-theme") === "dark") {
+          document.documentElement.setAttribute("data-theme", "dark");
+        }
+      } catch (e) {}
+    })();
+  </script>
   <style>
     :root {
       --bg: #f5f7fb;
@@ -77,6 +87,23 @@
     .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
     .pos { color: var(--danger); font-weight: 600; }
     .neg { color: var(--ok); font-weight: 600; }
+
+    /* ===== 冷启动会话校验占位 ===== */
+    .boot-loader {
+      min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 12px; padding: 24px 16px; background: var(--bg); color: var(--text-2); font-size: 13.5px;
+    }
+    .boot-spinner {
+      width: 26px; height: 26px; border-radius: 50%;
+      border: 2.5px solid var(--border-strong); border-top-color: var(--accent);
+      animation: bootSpin 0.8s linear infinite;
+    }
+    @keyframes bootSpin {
+      to { transform: rotate(360deg); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .boot-spinner { animation: none; }
+    }
 
     /* ===== 登录鉴权页 ===== */
     .auth-screen {
@@ -1084,6 +1111,12 @@
   </style>
 </head>
 <body>
+
+  <!-- ===== 冷启动会话校验占位（零敏感数据，鉴权结果返回即隐藏） ===== -->
+  <div id="bootLoader" class="boot-loader" role="status" aria-live="polite">
+    <div class="boot-spinner" aria-hidden="true"></div>
+    <span>正在核验登录状态...</span>
+  </div>
 
   <!-- ===== 登录 / 注册 / 通行密钥视图（默认隐藏防闪烁） ===== -->
   <div id="authScreen" class="auth-screen hidden">
@@ -3115,10 +3148,26 @@
       }
     }
 
+    function hideBootLoader() {
+      const el = document.getElementById("bootLoader");
+      if (el) el.classList.add("hidden");
+    }
+
+    function showAuthScreen() {
+      hideBootLoader();
+      document.getElementById("authScreen").classList.remove("hidden");
+    }
+
     async function checkSession() {
-      const token = localStorage.getItem(TOKEN_KEY);
+      let token = null;
+      try {
+        token = localStorage.getItem(TOKEN_KEY);
+      } catch {
+        showAuthScreen();
+        return;
+      }
       if (!token) {
-        document.getElementById("authScreen").classList.remove("hidden");
+        showAuthScreen();
         return;
       }
       // 仅作预取提示（不绕过服务端鉴权）：与 /api/auth 并行预拉静态数据，消除串行等待
@@ -3134,12 +3183,12 @@
             const d = await res.json().catch(() => ({}));
             if (d.ok && d.user) { enterApp(d.user, d.sync || null); return; }
             localStorage.removeItem(TOKEN_KEY);
-            document.getElementById("authScreen").classList.remove("hidden");
+            showAuthScreen();
             return;
           }
           if (res.status === 401 || res.status === 403) {
             localStorage.removeItem(TOKEN_KEY);
-            document.getElementById("authScreen").classList.remove("hidden");
+            showAuthScreen();
             return;
           }
           lastNetworkErr = true;
@@ -3148,7 +3197,7 @@
         }
         if (attempt === 0) await new Promise(r => setTimeout(r, 400));
       }
-      document.getElementById("authScreen").classList.remove("hidden");
+      showAuthScreen();
       if (lastNetworkErr) {
         showAuthMsg("网络连接异常，暂时无法验证登录状态，请刷新页面重试", "error");
       }
@@ -3326,6 +3375,7 @@
       const emailInp = document.getElementById("bindEmailInput");
       if (emailInp) emailInp.value = user.email || "";
       if (initialSync) applyCloudSyncData(initialSync);
+      hideBootLoader();
       document.getElementById("authScreen").classList.add("hidden");
       document.getElementById("appShell").classList.remove("hidden");
       restoreRouteFromHash();
