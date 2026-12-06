@@ -3,6 +3,10 @@
 // 依赖绑定：KV 命名空间 AUTH_KV；环境变量 INVITE_CODES（可选）、ADMIN_USERS（可选，默认包含 Lesun）、JWT_SECRET
 
 const encoder = new TextEncoder();
+// EdgeOne 回源时请求 Host 会变成 qdii-monitor.pages.dev，不能用请求 origin；
+// WebAuthn 的 rpId 与期望 origin 固定为本站公开域名。
+const PUBLIC_ORIGIN = "https://qdii.youranzi.de";
+const PUBLIC_HOST = "qdii.youranzi.de";
 
 function jsonRes(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -245,9 +249,8 @@ export async function onRequestPost(context) {
   }
 
   const action = body.action;
-  const url = new URL(request.url);
-  const rpId = url.hostname;
-  const expectedOrigin = url.origin;
+  const rpId = PUBLIC_HOST;
+  const expectedOrigin = PUBLIC_ORIGIN;
   const exp = Date.now() + 7 * 24 * 3600 * 1000;
 
   // 1. 新用户注册（一次性邀请码）

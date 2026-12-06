@@ -1,3 +1,6 @@
+// EdgeOne 回源时请求 Host 会变成 qdii-monitor.pages.dev，定时回调地址固定为本站公开 origin。
+const PUBLIC_ORIGIN = "https://qdii.youranzi.de";
+
 const TASK_DEFS = {
   "qdii-push-quota": {
     name: "QDII 推送 - 额度变化",
@@ -220,8 +223,7 @@ export async function onRequestPost({ request, env }) {
   if (!body || typeof body !== "object") {
     return Response.json({ ok: false, message: "请求体不能为空" }, { status: 400 });
   }
-  const origin = new URL(request.url).origin;
-  const cronUrl = `${origin}/api/cron`;
+  const cronUrl = `${PUBLIC_ORIGIN}/api/cron`;
   const authHeaderJson = JSON.stringify({ Authorization: `Bearer ${env.INTERNAL_SECRET}` });
 
   // 1. 业务配置写入 AUTH_KV
