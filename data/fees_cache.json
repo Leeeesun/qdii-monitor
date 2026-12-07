@@ -7,7 +7,7 @@
     "purchase_fee_orig": 1.5,
     "purchase_fee": 0.0,
     "scale": 58.17,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "017437": {
     "mgmt_fee": 1.2,
@@ -17,7 +17,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 67.0,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "000834": {
     "mgmt_fee": 0.8,
@@ -37,7 +37,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 12.43,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "006127": {
     "mgmt_fee": 1.0,
@@ -56,7 +56,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 64.63,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "007721": {
     "mgmt_fee": 0.6,
@@ -66,7 +66,7 @@
     "purchase_fee_orig": 1.0,
     "purchase_fee": 0.0,
     "scale": 26.83,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "007722": {
     "mgmt_fee": 0.6,
@@ -126,7 +126,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 1.65,
-    "cached_at": "2026-11-30"
+    "cached_at": "2026-12-07"
   },
   "014978": {
     "mgmt_fee": 0.6,
@@ -136,7 +136,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 15.14,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "014982": {
     "mgmt_fee": 0.8,
@@ -165,7 +165,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 1.64,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "016055": {
     "mgmt_fee": 0.5,
@@ -175,7 +175,7 @@
     "purchase_fee_orig": 1.0,
     "purchase_fee": 0.0,
     "scale": 14.57,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "016057": {
     "mgmt_fee": 0.5,
@@ -185,7 +185,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 6.69,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "016452": {
     "mgmt_fee": 0.5,
@@ -235,7 +235,7 @@
     "purchase_fee_orig": 1.0,
     "purchase_fee": 0.0,
     "scale": 1.27,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "017030": {
     "mgmt_fee": 0.6,
@@ -265,7 +265,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 15.24,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "017641": {
     "mgmt_fee": 0.5,
@@ -303,7 +303,7 @@
     "purchase_fee_orig": 1.0,
     "purchase_fee": 0.0,
     "scale": 32.44,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "018044": {
     "mgmt_fee": 0.5,
@@ -323,7 +323,7 @@
     "purchase_fee_orig": 1.2,
     "purchase_fee": 0.0,
     "scale": 3.27,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "018065": {
     "mgmt_fee": 0.6,
@@ -333,7 +333,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 1.65,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "018738": {
     "mgmt_fee": 0.6,
@@ -371,7 +371,7 @@
     "purchase_fee_orig": 1.2,
     "purchase_fee": 0.0,
     "scale": 20.35,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "018967": {
     "mgmt_fee": 0.5,
@@ -391,7 +391,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 11.24,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "019172": {
     "mgmt_fee": 0.5,
@@ -421,7 +421,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 19.88,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "019441": {
     "mgmt_fee": 0.5,
@@ -451,7 +451,7 @@
     "purchase_fee_orig": 1.2,
     "purchase_fee": 0.0,
     "scale": 8.12,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "019525": {
     "mgmt_fee": 0.5,
@@ -461,7 +461,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 6.03,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "019547": {
     "mgmt_fee": 0.5,
@@ -481,7 +481,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 14.46,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "019736": {
     "mgmt_fee": 0.5,
@@ -491,7 +491,7 @@
     "purchase_fee_orig": 1.2,
     "purchase_fee": 0.0,
     "scale": 14.46,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "019737": {
     "mgmt_fee": 0.5,
@@ -511,7 +511,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 40.79,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "021773": {
     "mgmt_fee": 0.5,
@@ -521,7 +521,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 4.66,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "021778": {
     "mgmt_fee": 0.8,
@@ -551,7 +551,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 1.83,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "022525": {
     "mgmt_fee": 0.5,
@@ -561,7 +561,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 1.62,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "022664": {
     "mgmt_fee": 0.5,
@@ -591,7 +591,7 @@
     "purchase_fee_orig": 1.2,
     "purchase_fee": 0.0,
     "scale": 63.39,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "050025": {
     "mgmt_fee": 0.6,
@@ -601,7 +601,7 @@
     "purchase_fee_orig": 1.2,
     "purchase_fee": 0.0,
     "scale": 63.48,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "160213": {
     "mgmt_fee": 0.8,
@@ -630,7 +630,7 @@
     "purchase_fee_orig": 1.2,
     "purchase_fee": 0.0,
     "scale": 15.26,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "270042": {
     "mgmt_fee": 0.8,
@@ -640,7 +640,7 @@
     "purchase_fee_orig": 1.3,
     "purchase_fee": 0.0,
     "scale": 122.81,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "501021": {
     "mgmt_fee": 1.0,
@@ -659,7 +659,7 @@
     "purchase_fee_orig": 1.7,
     "purchase_fee": 1.7,
     "scale": 25.94,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "539001": {
     "mgmt_fee": 0.8,
@@ -679,7 +679,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 1.15,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "096001": {
     "mgmt_fee": 1.0,
@@ -689,7 +689,7 @@
     "purchase_fee_orig": 1.5,
     "purchase_fee": 0.0,
     "scale": 8.83,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "161130": {
     "mgmt_fee": 0.5,
@@ -815,7 +815,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 139.14,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "513390": {
     "mgmt_fee": 0.5,
@@ -825,7 +825,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 50.48,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "159660": {
     "mgmt_fee": 0.5,
@@ -835,7 +835,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 57.74,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "159632": {
     "mgmt_fee": 0.6,
@@ -845,7 +845,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 118.08,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "513110": {
     "mgmt_fee": 0.8,
@@ -905,7 +905,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 160.83,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "159501": {
     "mgmt_fee": 0.5,
@@ -915,7 +915,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 133.68,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "513100": {
     "mgmt_fee": 0.6,
@@ -935,7 +935,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 102.74,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "159696": {
     "mgmt_fee": 0.5,
@@ -955,7 +955,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 28.9,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "__normal_limits__": {
     "000834": {
@@ -963,207 +963,221 @@
       "agency_text": "5 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "008401": {
       "agency_num": 50,
       "agency_text": "50 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "008971": {
       "agency_num": 5,
       "agency_text": "5 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "012752": {
       "agency_num": 10,
       "agency_text": "10 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "016452": {
       "agency_num": 10,
       "agency_text": "10 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "016453": {
       "agency_num": 10,
       "agency_text": "10 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "017436": {
       "agency_num": 200,
       "agency_text": "200 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "017437": {
       "agency_num": 200,
       "agency_text": "200 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "017641": {
       "agency_num": 10,
       "agency_text": "10 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "019172": {
       "agency_num": 10,
       "agency_text": "10 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "019173": {
       "agency_num": 10,
       "agency_text": "10 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "019305": {
       "agency_num": 10,
       "agency_text": "10 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "019441": {
       "agency_num": 5,
       "agency_text": "5 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "019442": {
       "agency_num": 5,
       "agency_text": "5 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "019524": {
       "agency_num": 5,
       "agency_text": "5 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "019525": {
       "agency_num": 5,
       "agency_text": "5 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "019736": {
       "agency_num": 10,
       "agency_text": "10 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "019737": {
       "agency_num": 10,
       "agency_text": "10 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "021000": {
       "agency_num": 200,
       "agency_text": "200 元",
       "status": "其他平台可买(据公告)",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "022523": {
       "agency_num": 100,
       "agency_text": "100 元",
       "status": "其他平台可买(据公告)",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "022525": {
       "agency_num": 100,
       "agency_text": "100 元",
       "status": "其他平台可买(据公告)",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "022664": {
       "agency_num": 5,
       "agency_text": "5 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "023422": {
       "agency_num": 10,
       "agency_text": "10 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "096001": {
       "agency_num": 50,
       "agency_text": "50 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "519981": {
       "agency_num": 500,
       "agency_text": "500 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "539001": {
       "agency_num": 10,
       "agency_text": "10 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "006479": {
       "agency_num": 5,
       "agency_text": "5 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
     },
     "270042": {
       "agency_num": 5,
       "agency_text": "5 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-04"
+      "updated_at": "2026-12-07"
+    },
+    "021778": {
+      "agency_num": 200,
+      "agency_text": "200 元",
+      "status": "其他平台可买(据公告)",
+      "paused_by_holiday": false,
+      "updated_at": "2026-12-07"
+    },
+    "032048": {
+      "agency_num": 5,
+      "agency_text": "5 元",
+      "status": "其他平台可买(据公告)",
+      "paused_by_holiday": false,
+      "updated_at": "2026-12-07"
     }
   },
   "031611": {
     "mgmt_fee": 0.3,
-    "custody_fee": 0.0,
-    "mgmt_custody_fee": 0.3,
+    "custody_fee": 0.15,
+    "mgmt_custody_fee": 0.45,
     "service_fee": 0.0,
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": null,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "032048": {
     "mgmt_fee": 0.3,
@@ -1173,7 +1187,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": null,
-    "cached_at": "2026-11-29"
+    "cached_at": "2026-12-07"
   },
   "030171": {
     "mgmt_fee": 0.0,
