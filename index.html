@@ -681,31 +681,58 @@
     }
     .modal-close-btn svg { width: 15px; height: 15px; stroke-width: 2.2; }
 
-    /* 右下角滑入/滑出小胶囊通知 (Toast) */
+    /* 右下角滑入/滑出通知气泡 (Toast 统一模板) */
     .toast-stack {
       position: fixed; right: 20px; bottom: 24px; z-index: 320;
       display: flex; flex-direction: column; align-items: flex-end; gap: 10px;
       pointer-events: none; max-width: calc(100vw - 32px);
     }
     .toast-pill {
+      position: relative;
+      overflow: hidden;
       pointer-events: auto;
       display: inline-flex; align-items: center; gap: 8px;
-      padding: 9px 16px; border-radius: 999px;
-      background: var(--text); color: var(--bg);
-      font-size: 13px; font-weight: 500; line-height: 1.35;
+      padding: 10px 16px 13px; border-radius: 12px;
+      --toast-color: var(--accent);
+      --toast-bg: var(--accent-soft);
+      --toast-border: rgba(37, 99, 235, 0.28);
+      background: linear-gradient(var(--toast-bg), var(--toast-bg)), var(--surface);
+      color: var(--text);
+      font-size: 13px; font-weight: 500; line-height: 1.4;
       box-shadow: var(--shadow-md);
-      border: 1px solid rgba(255, 255, 255, 0.08);
+      border: 1px solid var(--toast-border);
       transform: translateX(120%);
       opacity: 0;
       transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.24s ease;
     }
     .toast-pill.show { transform: translateX(0); opacity: 1; }
     .toast-pill.hide { transform: translateX(120%); opacity: 0; }
-    .toast-pill svg { width: 15px; height: 15px; flex-shrink: 0; stroke-width: 2.2; }
-    .toast-pill.ok svg { color: #4ade80; }
-    .toast-pill.warn svg { color: #fbbf24; }
-    .toast-pill.error svg { color: #f87171; }
-    .toast-pill.info svg { color: #60a5fa; }
+    .toast-pill svg { width: 15px; height: 15px; flex-shrink: 0; stroke-width: 2.2; color: var(--toast-color); }
+    .toast-pill.ok { --toast-color: var(--ok); --toast-bg: var(--ok-bg); --toast-border: rgba(21, 128, 61, 0.28); }
+    .toast-pill.warn { --toast-color: var(--warn); --toast-bg: var(--warn-bg); --toast-border: rgba(180, 83, 9, 0.3); }
+    .toast-pill.error { --toast-color: var(--danger); --toast-bg: var(--danger-bg); --toast-border: rgba(220, 38, 38, 0.28); }
+    .toast-pill.info { --toast-color: var(--accent); --toast-bg: var(--accent-soft); --toast-border: rgba(37, 99, 235, 0.28); }
+    [data-theme="dark"] .toast-pill.ok { --toast-border: rgba(74, 222, 128, 0.28); }
+    [data-theme="dark"] .toast-pill.warn { --toast-border: rgba(251, 191, 36, 0.3); }
+    [data-theme="dark"] .toast-pill.error { --toast-border: rgba(248, 113, 113, 0.28); }
+    [data-theme="dark"] .toast-pill.info { --toast-border: rgba(96, 165, 250, 0.3); }
+    .toast-progress {
+      position: absolute;
+      left: 0; bottom: 0;
+      height: 3px; width: 100%;
+      background: var(--toast-color);
+      animation: toastCountdown var(--toast-duration, 2500ms) linear forwards;
+    }
+    @keyframes toastCountdown {
+      from { width: 100%; }
+      to { width: 0%; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .toast-pill { transform: none; transition: opacity 0.01ms linear; }
+      .toast-pill.show { transform: none; opacity: 1; }
+      .toast-pill.hide { transform: none; opacity: 0; }
+      .toast-progress { animation: none; width: 100%; opacity: 0.45; }
+    }
     .mini-pills { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
     .mini-pill {
       height: 25px; padding: 0 9px; font-size: 11.5px; font-weight: 500;
@@ -1078,7 +1105,21 @@
       cursor: pointer; transition: all 0.14s ease;
     }
     .copy-code-btn:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
-    .copy-code-btn.copied { border-color: var(--ok); color: var(--ok); background: var(--ok-bg); }
+    .copy-code-btn.copied, button.code-badge.copied, button.code-c.copied { border-color: var(--ok); color: var(--ok); background: var(--ok-bg); }
+    .copy-code-btn.copy-failed, button.code-badge.copy-failed, button.code-c.copy-failed { border-color: var(--danger); color: var(--danger); background: var(--danger-bg); }
+    button.code-badge { border: 1px solid transparent; cursor: pointer; line-height: 1.4; transition: all 0.14s ease; }
+    button.code-badge:hover { border-color: var(--accent); }
+    button.code-c { cursor: pointer; line-height: 1.4; transition: all 0.14s ease; }
+    button.code-c:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+    .fc-code-copy { margin-top: 0; vertical-align: baseline; }
+    .top5-code-btn {
+      border: 1px solid transparent; background: transparent; color: inherit;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: inherit;
+      padding: 0 4px; border-radius: 4px; cursor: pointer; transition: all 0.14s ease;
+    }
+    .top5-code-btn:hover { color: var(--accent); background: var(--accent-soft); }
+    .top5-code-btn.copied { color: var(--ok); background: var(--ok-bg); }
+    .top5-code-btn.copy-failed { color: var(--danger); background: var(--danger-bg); }
     .mobile-quota-stack { display: flex; flex-direction: column; gap: 5px; }
     .mobile-quota-line { display: flex; align-items: center; gap: 6px; font-size: 12px; }
     .mobile-quota-lbl { color: var(--text-3); font-size: 11px; min-width: 28px; }
@@ -2184,10 +2225,18 @@
       const s = getComputedStyle(document.documentElement);
       return { text: s.getPropertyValue("--text-3").trim(), grid: s.getPropertyValue("--border").trim(), accent: s.getPropertyValue("--accent").trim() };
     }
-    // ===== 右下角滑入/滑出小胶囊通知 (Toast) =====
+    // ===== 右下角滑入/滑出通知气泡 (Toast 统一模板) =====
+    function calcToastDuration(message) {
+      const len = Array.from(String(message || "").trim()).length;
+      return Math.min(6000, 2000 + Math.ceil(len / 10) * 500);
+    }
     function showToast(message, type = "ok") {
       const stack = document.getElementById("toastStack");
-      if (!stack || !message) return;
+      const text = String(message || "");
+      if (!stack || !text) return;
+      const typeMap = { ok: "ok", success: "ok", warn: "warn", warning: "warn", error: "error", danger: "error", fail: "error", info: "info" };
+      const normType = typeMap[type] || "info";
+      const duration = calcToastDuration(text);
       const icons = {
         ok: '<svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>',
         warn: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>',
@@ -2195,15 +2244,23 @@
         info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>'
       };
       const el = document.createElement("div");
-      el.className = `toast-pill ${type}`;
-      el.innerHTML = `${icons[type] || icons.info}<span>${message}</span>`;
+      el.className = `toast-pill ${normType}`;
+      el.style.setProperty("--toast-duration", `${duration}ms`);
+      el.innerHTML = icons[normType] || icons.info;
+      const msgEl = document.createElement("span");
+      msgEl.textContent = text;
+      const bar = document.createElement("div");
+      bar.className = "toast-progress";
+      bar.setAttribute("aria-hidden", "true");
+      el.append(msgEl, bar);
       stack.appendChild(el);
       requestAnimationFrame(() => el.classList.add("show"));
+      const reduceMotion = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
       setTimeout(() => {
         el.classList.remove("show");
         el.classList.add("hide");
-        setTimeout(() => el.remove(), 340);
-      }, 2400);
+        setTimeout(() => el.remove(), reduceMotion ? 20 : 340);
+      }, duration);
     }
 
     const CHART_CDN_URLS = [
@@ -2724,7 +2781,7 @@
         const item = allMap.get(code);
         if (!item) {
           return `<tr>
-            <td><span class="code-badge">${code}</span> <span style="margin-left:6px;color:var(--text-2);">已收藏标的</span></td>
+            <td><button class="code-badge" data-copy="${code}" type="button" title="点击复制代码">${code}</button> <span style="margin-left:6px;color:var(--text-2);">已收藏标的</span></td>
             <td>--</td><td>--</td><td>--</td>
             <td><button class="fav-remove-btn" data-rm-fav="${code}" type="button">取消收藏</button></td>
           </tr>`;
@@ -2745,7 +2802,7 @@
         </tr>`;
       }).join("");
 
-      tbody.querySelectorAll("[data-copy]").forEach(b => b.addEventListener("click", () => copyText(b.dataset.copy, b)));
+      bindCopyCodeButtons(tbody);
       tbody.querySelectorAll("[data-rm-fav]").forEach(b => b.addEventListener("click", () => toggleFav(b.dataset.rmFav)));
     }
 
@@ -4082,7 +4139,7 @@
                     <span class="tag ${ev.tagCls}">${ev.label}</span>
                     <span class="code-c">${ev.sec === "nasdaq" ? "纳指" : "标普"}</span>
                     <a class="tl-name" href="${ev.notice_url}" target="_blank" rel="noopener">${ev.name}</a>
-                    <span class="code-badge">${ev.code}</span>
+                    <button class="code-badge" data-copy="${ev.code}" type="button" title="点击复制基金代码">${ev.code}</button>
                   </div>
                   <div class="tl-quotas">
                     <span>代销额度：<strong>${ev.agency_text}</strong></span>
@@ -4099,6 +4156,7 @@
         </div>
       `).join("");
 
+      bindCopyCodeButtons(wrap);
       wrap.querySelectorAll("[data-tl-trend]").forEach(btn => {
         btn.addEventListener("click", () => {
           const [sec, code] = btn.dataset.tlTrend.split(":");
@@ -4441,7 +4499,22 @@
       fcState.scale = false;
 
       document.getElementById("fcModalTitle").textContent = `${item.name}`;
-      document.getElementById("fcModalSub").textContent = `代码 ${item.code} · 最新公告 ${item.notice_date || "--"} · 代销 ${item.agency_limit_text || "--"} / 直销 ${item.direct_limit_text || "--"}`;
+      const fcSubEl = document.getElementById("fcModalSub");
+      fcSubEl.textContent = "";
+      fcSubEl.append("代码 ");
+      if (item.code) {
+        const fcCodeBtn = document.createElement("button");
+        fcCodeBtn.type = "button";
+        fcCodeBtn.className = "copy-code-btn fc-code-copy";
+        fcCodeBtn.dataset.copy = item.code;
+        fcCodeBtn.title = "点击复制基金代码";
+        fcCodeBtn.textContent = item.code;
+        fcSubEl.append(fcCodeBtn);
+      } else {
+        fcSubEl.append("--");
+      }
+      fcSubEl.append(` · 最新公告 ${item.notice_date || "--"} · 代销 ${item.agency_limit_text || "--"} / 直销 ${item.direct_limit_text || "--"}`);
+      bindCopyCodeButtons(fcSubEl);
 
       const maxQ = getMaxQuotaNum(item);
       const statusText = maxQ > 0 ? (maxQ >= 999999999 ? "开放申购" : "限额申购") : "暂停申购";
@@ -4620,7 +4693,7 @@
     document.getElementById("closeCompareBtn").addEventListener("click", () => document.getElementById("compareModal").classList.add("hidden"));
     document.getElementById("openCompareBtn").addEventListener("click", () => {
       const rows = [
-        ["代码", i => `<span class="code-badge">${i.code}</span>`],
+        ["代码", i => `<button class="code-badge" data-copy="${i.code}" type="button" title="点击复制基金代码">${i.code}</button>`],
         ["名称", i => `<strong>${i.name}</strong>`],
         ["规模(亿)", i => i.scale != null ? `${i.scale} 亿` : "--"],
         ["近1年收益", i => fmtSigned(i.return_1y)],
@@ -4629,9 +4702,11 @@
         ["直销额度 / 成交额", i => i.direct_limit_text || (i.turnover != null ? `${i.turnover} 亿` : "--")],
         ["首年综合成本", i => i.first_year_cost != null ? fmtPct(i.first_year_cost) : "--"]
       ];
-      document.getElementById("compareTableWrap").innerHTML = `<table class="cmp-table"><tbody>${
+      const compareWrap = document.getElementById("compareTableWrap");
+      compareWrap.innerHTML = `<table class="cmp-table"><tbody>${
         rows.map(([l, fn]) => `<tr><th>${l}</th>${state.compare.map(i => `<td>${fn(i)}</td>`).join("")}</tr>`).join("")
       }</tbody></table>`;
+      bindCopyCodeButtons(compareWrap);
       document.getElementById("compareModal").classList.remove("hidden");
     });
 
@@ -4657,21 +4732,79 @@
       return [...res, ...others];
     }
 
-    function copyText(text, btnEl) {
-      const label = text.includes("\n") ? `已复制 ${text.split("\n").length} 条内容` : `已复制 ${text}`;
-      const done = () => showToast(label, "ok");
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
-      } else {
-        fallbackCopy(text, done);
+    function flashCopyBtnState(btnEl, ok) {
+      if (!btnEl) return;
+      if (btnEl.dataset.copyOrigText === undefined) {
+        btnEl.dataset.copyOrigText = btnEl.textContent;
       }
+      if (btnEl._copyResetTimer) {
+        clearTimeout(btnEl._copyResetTimer);
+      }
+      btnEl.textContent = ok ? "已复制" : "复制失败";
+      btnEl.classList.toggle("copied", !!ok);
+      btnEl.classList.toggle("copy-failed", !ok);
+      btnEl._copyResetTimer = setTimeout(() => {
+        btnEl.textContent = btnEl.dataset.copyOrigText;
+        btnEl.classList.remove("copied", "copy-failed");
+        btnEl._copyResetTimer = null;
+      }, 1500);
     }
-    function fallbackCopy(text, done) {
+    function copyText(text, btnEl) {
+      const value = String(text ?? "");
+      const isInlineCode = !!(btnEl && btnEl.hasAttribute("data-copy"));
+      const label = value.includes("\n") ? `已复制 ${value.split("\n").length} 条内容` : `已复制 ${value}`;
+      const onSuccess = () => {
+        if (isInlineCode) flashCopyBtnState(btnEl, true);
+        else showToast(label, "ok");
+      };
+      const onFail = () => {
+        if (isInlineCode) flashCopyBtnState(btnEl, false);
+        else showToast("复制失败", "error");
+      };
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function" && window.isSecureContext !== false) {
+        try {
+          navigator.clipboard.writeText(value).then(onSuccess).catch(() => {
+            if (fallbackCopy(value)) onSuccess();
+            else onFail();
+          });
+          return;
+        } catch {}
+      }
+      if (fallbackCopy(value)) onSuccess();
+      else onFail();
+    }
+    function fallbackCopy(text) {
       const ta = document.createElement("textarea");
-      ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
-      document.body.appendChild(ta); ta.select();
-      try { document.execCommand("copy"); } catch {}
-      document.body.removeChild(ta); done();
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "0";
+      ta.style.left = "-9999px";
+      ta.style.opacity = "0";
+      ta.style.fontSize = "16px";
+      document.body.appendChild(ta);
+      let ok = false;
+      try {
+        ta.focus({ preventScroll: true });
+        ta.select();
+        ta.setSelectionRange(0, ta.value.length);
+        ok = document.execCommand("copy");
+      } catch {
+        ok = false;
+      } finally {
+        document.body.removeChild(ta);
+      }
+      return !!ok;
+    }
+    function bindCopyCodeButtons(root) {
+      if (!root) return;
+      root.querySelectorAll("[data-copy]").forEach(b => {
+        b.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (b.dataset.copy) copyText(b.dataset.copy, b);
+        });
+      });
     }
 
     function syncDetailBtn(sec) {
@@ -4753,8 +4886,8 @@
             <button class="cmp-btn ${isCmp ? "active" : ""}" data-cmp-sec="${sec}" data-cmp-code="${item.code}" type="button">${isCmp ? "已选" : "+对比"}</button>
             <button class="trend-btn" data-trend-sec="${sec}" data-trend-code="${item.code}" type="button" title="查看市值、额度与规模走势"><svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>走势</button>
           </div></td>
-          <td class="col-code-a num"><a class="code-badge" href="${noticeUrl}" target="_blank" rel="noopener">${item.code}</a></td>
-          <td class="col-code-c num">${item.c_code !== "--" ? `<span class="code-c">${item.c_code}</span>` : `<span style="color:var(--text-3)">--</span>`}</td>
+          <td class="col-code-a num"><button class="code-badge" data-copy="${item.code}" type="button" title="点击复制基金代码">${item.code}</button></td>
+          <td class="col-code-c num">${item.c_code !== "--" ? `<button class="code-c" data-copy="${item.c_code}" type="button" title="点击复制C类代码">${item.c_code}</button>` : `<span style="color:var(--text-3)">--</span>`}</td>
           <td class="col-name">
             <a class="fund-link" href="${noticeUrl}" target="_blank" rel="noopener">${item.name || "--"}</a>
             <div class="name-sub-mobile">
@@ -4785,7 +4918,7 @@
         </tr>`;
       }).join("") : `<tr><td colspan="13" style="text-align:center;color:var(--text-3);padding:36px;">暂无符合条件的基金</td></tr>`;
 
-      tbody.querySelectorAll("[data-copy]").forEach(b => b.addEventListener("click", () => copyText(b.dataset.copy, b)));
+      bindCopyCodeButtons(tbody);
 
       tbody.querySelectorAll("[data-fav]").forEach(b => b.addEventListener("click", () => toggleFav(b.dataset.fav)));
       tbody.querySelectorAll("[data-cmp-code]").forEach(b => b.addEventListener("click", () => {
@@ -4861,7 +4994,7 @@
             <button class="star-btn ${isFav ? "starred" : ""}" data-fav="${e.code}" type="button"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></button>
             <button class="cmp-btn ${isCmp ? "active" : ""}" data-etf-cmp="${e.code}" type="button">${isCmp ? "已选" : "+对比"}</button>
           </div></td>
-          <td class="etf-col-code num"><a class="code-badge" href="${detailUrl}" target="_blank" rel="noopener">${e.code}</a></td>
+          <td class="etf-col-code num"><button class="code-badge" data-copy="${e.code}" type="button" title="点击复制代码">${e.code}</button></td>
           <td class="etf-col-name">
             <a class="fund-link" href="${detailUrl}" target="_blank" rel="noopener">${e.name || "--"}</a>
             <div class="name-sub-mobile">
@@ -4886,7 +5019,7 @@
           <td class="etf-col-nav num" style="white-space:nowrap;"><strong>${e.price ?? "--"}</strong><span class="sub-line">${navSub}</span></td>
         </tr>`;
       }).join("") : `<tr><td colspan="12" style="text-align:center;color:var(--text-3);padding:36px;">运行一次 Update QDII Fund Data 后即显示场内 ETF</td></tr>`;
-      tbody.querySelectorAll("[data-copy]").forEach(b => b.addEventListener("click", () => copyText(b.dataset.copy, b)));
+      bindCopyCodeButtons(tbody);
       tbody.querySelectorAll("[data-fav]").forEach(b => b.addEventListener("click", () => toggleFav(b.dataset.fav)));
       tbody.querySelectorAll("[data-etf-cmp]").forEach(b => b.addEventListener("click", () => {
         const obj = state.raw.etfs.find(x => x.code === b.dataset.etfCmp); if (obj) toggleCompare(obj);
@@ -4897,22 +5030,25 @@
     function renderHomeExtras() {
       // 主动型 TOP 5
       const top5 = state.raw.active_top5 || [];
-      document.getElementById("activeTop5List").innerHTML = top5.length ? top5.map(f => `
+      const top5El = document.getElementById("activeTop5List");
+      top5El.innerHTML = top5.length ? top5.map(f => `
         <a class="top5-item" href="${f.url || "#"}" target="_blank" rel="noopener">
           <div style="display:flex;align-items:center;gap:12px;min-width:0;">
             <span class="rank-badge rank-${f.rank}">${f.rank}</span>
             <div style="min-width:0;">
               <div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${f.name || "--"}</div>
-              <div style="font-size:11.5px;color:var(--text-3);margin-top:2px;">${f.code || "--"} · 规模 ${f.scale ?? "--"}亿 · 限额 ${f.limit_text || "--"}</div>
+              <div style="font-size:11.5px;color:var(--text-3);margin-top:2px;">${f.code ? `<button class="top5-code-btn" data-copy="${f.code}" type="button" title="点击复制基金代码">${f.code}</button>` : "--"} · 规模 ${f.scale ?? "--"}亿 · 限额 ${f.limit_text || "--"}</div>
             </div>
           </div>
           <div class="num" style="font-size:15px;">${fmtSigned(f.return_1y)}</div>
         </a>
       `).join("") : `<div style="color:var(--text-3);font-size:13px;padding:20px 0;text-align:center;">运行 Update QDII Fund Data 后自动生成主动 TOP 5</div>`;
+      bindCopyCodeButtons(top5El);
 
       // 场内 ETF 溢价预警卡片墙
       const etfs = state.raw.etfs || [];
-      document.getElementById("etfWarnGrid").innerHTML = etfs.length ? etfs.map(e => {
+      const warnEl = document.getElementById("etfWarnGrid");
+      warnEl.innerHTML = etfs.length ? etfs.map(e => {
         const effP = getEffectivePremium(e);
         const p = effP ?? 0;
         const barW = Math.min(100, Math.max(4, Math.abs(p) * 10));
@@ -4920,7 +5056,7 @@
         return `
           <div class="card hoverable warn-card">
             <div class="warn-head">
-              <div><a class="code-badge" href="${e.detail_url}" target="_blank" rel="noopener">${e.code}</a><div class="warn-name" style="margin-top:5px;">${e.name}</div></div>
+              <div><button class="code-badge" data-copy="${e.code}" type="button" title="点击复制代码">${e.code}</button><a class="fund-link warn-name" href="${e.detail_url}" target="_blank" rel="noopener" style="margin-top:5px;display:block;">${e.name}</a></div>
               <div style="text-align:right;"><div class="warn-prem">${premRiskBadge(effP)}</div>${etfOvernightSubHtml(e)}</div>
             </div>
             <div class="warn-bar-bg"><div class="warn-bar-fill" style="width:${barW}%;background:${barCol};"></div></div>
@@ -4933,6 +5069,7 @@
           </div>
         `;
       }).join("") : `<div class="card card-pad" style="grid-column:1/-1;text-align:center;color:var(--text-3);">运行 Update QDII Fund Data 后自动生成 16 只场内 ETF 溢价预警</div>`;
+      bindCopyCodeButtons(warnEl);
     }
 
     // ===== 控件绑定 =====
