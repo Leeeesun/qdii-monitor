@@ -694,7 +694,7 @@
       display: inline-flex; align-items: center; gap: 8px;
       padding: 10px 16px 13px; border-radius: 12px;
       --toast-color: var(--accent);
-      --toast-bg: var(--accent-soft);
+      --toast-bg: transparent;
       --toast-border: rgba(37, 99, 235, 0.28);
       background: linear-gradient(var(--toast-bg), var(--toast-bg)), var(--surface);
       color: var(--text);
@@ -707,15 +707,12 @@
     }
     .toast-pill.show { transform: translateX(0); opacity: 1; }
     .toast-pill.hide { transform: translateX(120%); opacity: 0; }
-    .toast-pill svg { width: 15px; height: 15px; flex-shrink: 0; stroke-width: 2.2; color: var(--toast-color); }
-    .toast-pill.ok { --toast-color: var(--ok); --toast-bg: var(--ok-bg); --toast-border: rgba(21, 128, 61, 0.28); }
-    .toast-pill.warn { --toast-color: var(--warn); --toast-bg: var(--warn-bg); --toast-border: rgba(180, 83, 9, 0.3); }
-    .toast-pill.error { --toast-color: var(--danger); --toast-bg: var(--danger-bg); --toast-border: rgba(220, 38, 38, 0.28); }
-    .toast-pill.info { --toast-color: var(--accent); --toast-bg: var(--accent-soft); --toast-border: rgba(37, 99, 235, 0.28); }
-    [data-theme="dark"] .toast-pill.ok { --toast-border: rgba(74, 222, 128, 0.28); }
-    [data-theme="dark"] .toast-pill.warn { --toast-border: rgba(251, 191, 36, 0.3); }
-    [data-theme="dark"] .toast-pill.error { --toast-border: rgba(248, 113, 113, 0.28); }
-    [data-theme="dark"] .toast-pill.info { --toast-border: rgba(96, 165, 250, 0.3); }
+    .toast-pill svg { width: 15px; height: 15px; flex-shrink: 0; stroke-width: 2.2; color: var(--text); }
+    .toast-pill.ok { --toast-color: var(--ok); }
+    .toast-pill.warn { --toast-color: var(--warn); }
+    .toast-pill.error { --toast-color: var(--danger); }
+    .toast-pill.info { --toast-color: var(--accent); }
+
     .toast-progress {
       position: absolute;
       left: 0; bottom: 0;
@@ -731,7 +728,6 @@
       .toast-pill { transform: none; transition: opacity 0.01ms linear; }
       .toast-pill.show { transform: none; opacity: 1; }
       .toast-pill.hide { transform: none; opacity: 0; }
-      .toast-progress { animation: none; width: 100%; opacity: 0.45; }
     }
     .mini-pills { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
     .mini-pill {
