@@ -76,7 +76,7 @@
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": 17.84,
-    "cached_at": "2026-11-30"
+    "cached_at": "2026-12-10"
   },
   "008401": {
     "mgmt_fee": 1.0,
@@ -195,7 +195,7 @@
     "purchase_fee_orig": 1.2,
     "purchase_fee": 0.0,
     "scale": 67.32,
-    "cached_at": "2026-11-30"
+    "cached_at": "2026-12-10"
   },
   "016453": {
     "mgmt_fee": 0.5,
@@ -966,210 +966,210 @@
       "agency_text": "5 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "008401": {
       "agency_num": 50,
       "agency_text": "50 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "008971": {
       "agency_num": 5,
       "agency_text": "5 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "012752": {
       "agency_num": 10,
       "agency_text": "10 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "016452": {
       "agency_num": 10,
       "agency_text": "10 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "016453": {
       "agency_num": 10,
       "agency_text": "10 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "017436": {
       "agency_num": 200,
       "agency_text": "200 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "017437": {
       "agency_num": 200,
       "agency_text": "200 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "017641": {
       "agency_num": 10,
       "agency_text": "10 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "019172": {
       "agency_num": 10,
       "agency_text": "10 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "019173": {
       "agency_num": 10,
       "agency_text": "10 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "019305": {
       "agency_num": 10,
       "agency_text": "10 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "019441": {
       "agency_num": 5,
       "agency_text": "5 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "019442": {
       "agency_num": 5,
       "agency_text": "5 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "019524": {
       "agency_num": 5,
       "agency_text": "5 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "019525": {
       "agency_num": 5,
       "agency_text": "5 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "019736": {
       "agency_num": 10,
       "agency_text": "10 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "019737": {
       "agency_num": 10,
       "agency_text": "10 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "021000": {
       "agency_num": 200,
       "agency_text": "200 元",
       "status": "其他平台可买(据公告)",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "022523": {
       "agency_num": 100,
       "agency_text": "100 元",
       "status": "其他平台可买(据公告)",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "022525": {
       "agency_num": 100,
       "agency_text": "100 元",
       "status": "其他平台可买(据公告)",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "022664": {
       "agency_num": 5,
       "agency_text": "5 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "023422": {
       "agency_num": 10,
       "agency_text": "10 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "096001": {
       "agency_num": 50,
       "agency_text": "50 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "519981": {
       "agency_num": 500,
       "agency_text": "500 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "539001": {
       "agency_num": 10,
       "agency_text": "10 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "006479": {
       "agency_num": 5,
       "agency_text": "5 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "270042": {
       "agency_num": 5,
       "agency_text": "5 元",
       "status": "限大额",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "021778": {
       "agency_num": 200,
       "agency_text": "200 元",
       "status": "其他平台可买(据公告)",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     },
     "032048": {
       "agency_num": 5,
       "agency_text": "5 元",
       "status": "其他平台可买(据公告)",
       "paused_by_holiday": false,
-      "updated_at": "2026-12-09"
+      "updated_at": "2026-12-10"
     }
   },
   "031611": {
@@ -1223,14 +1223,14 @@
     "cached_at": "2026-12-09"
   },
   "030815": {
-    "mgmt_fee": 0.0,
-    "custody_fee": 0.0,
-    "mgmt_custody_fee": 0.0,
-    "service_fee": 0.0,
+    "mgmt_fee": 0.48,
+    "custody_fee": 0.2,
+    "mgmt_custody_fee": 0.68,
+    "service_fee": 0.2,
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": null,
-    "cached_at": "2026-12-01"
+    "cached_at": "2026-12-10"
   },
   "030911": {
     "mgmt_fee": 0.36,
@@ -1243,14 +1243,14 @@
     "cached_at": "2026-12-08"
   },
   "030959": {
-    "mgmt_fee": 0.0,
-    "custody_fee": 0.0,
-    "mgmt_custody_fee": 0.0,
+    "mgmt_fee": 0.48,
+    "custody_fee": 0.2,
+    "mgmt_custody_fee": 0.68,
     "service_fee": 0.0,
     "purchase_fee_orig": 0.0,
     "purchase_fee": 0.0,
     "scale": null,
-    "cached_at": "2026-12-01"
+    "cached_at": "2026-12-10"
   },
   "031065": {
     "mgmt_fee": 0.48,
