@@ -3,7 +3,9 @@ import math
 import os
 import re
 import sys
+import urllib.parse
 from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 import requests
@@ -15,6 +17,15 @@ if SCRIPT_DIR not in sys.path:
 
 from us_overnight import get_us_overnight_quote, get_us_session_info
 
+ET_TZ = ZoneInfo("America/New_York")
+YAHOO_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/126.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/json, text/plain, */*",
+}
 OUTPUT_FILE = "data/market.json"
 MAG7 = {
     "NVDA": "英伟达",
@@ -27,6 +38,284 @@ MAG7 = {
 }
 
 
+def normalize_close_series(series):
+    """清洗收盘序列：过滤 NaN/非有限值、按美东交易日日期归一化、升序排序并按日期去重（保留最后一条）。"""
+    if series is None or len(series) == 0:
+        return pd.Series(dtype=float)
+    s = pd.to_numeric(series, errors="coerce")
+    vals = s.to_numpy(dtype=float, na_value=np.nan)
+    mask = np.isfinite(vals)
+    if not mask.any():
+        return pd.Series(dtype=float)
+    s = s.iloc[np.flatnonzero(mask)]
+    idx = pd.to_datetime(s.index)
+    if idx.tz is not None:
+        idx = idx.tz_convert(ET_TZ).tz_localize(None)
+    s = pd.Series(s.to_numpy(dtype=float), index=idx.normalize(), dtype=float)
+    s = s.sort_index()
+    s = s[~s.index.duplicated(keep="last")]
+    return s
+
+
+def calc_chg_pct(cur, prev):
+    if cur is None or prev is None:
+        return None
+    try:
+        cur_f = float(cur)
+        prev_f = float(prev)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(cur_f) and math.isfinite(prev_f)) or prev_f == 0:
+        return None
+    return round((cur_f - prev_f) / prev_f * 100.0, 2)
+
+
+def missing_weekdays_between(prev_ts, last_ts):
+    """返回严格位于 prev_ts 与 last_ts 之间的工作日（周一至周五）日期列表。"""
+    if prev_ts is None or last_ts is None:
+        return []
+    prev_d = pd.Timestamp(prev_ts).normalize()
+    last_d = pd.Timestamp(last_ts).normalize()
+    if last_d <= prev_d + pd.Timedelta(days=1):
+        return []
+    cur = prev_d + pd.Timedelta(days=1)
+    days = []
+    while cur < last_d:
+        if cur.weekday() < 5:
+            days.append(cur)
+        cur += pd.Timedelta(days=1)
+    return days
+
+
+def load_previous_market_closes(path=OUTPUT_FILE):
+    """读取现有 market.json 中最近一次交易日收盘价，仅用于修补 Yahoo 日线序列漏掉的中间交易日。"""
+    result = {}
+    if not path or not os.path.exists(path):
+        return result
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return result
+    if not isinstance(data, dict):
+        return result
+
+    trade_date = str(data.get("trade_date") or "").strip()
+    summary = data.get("summary") if isinstance(data.get("summary"), dict) else {}
+
+    def _put(ticker, d_str, val):
+        if not d_str or val is None:
+            return
+        try:
+            ts = pd.Timestamp(str(d_str).strip()).normalize()
+            num = float(val)
+            if math.isfinite(num) and num > 0:
+                result[ticker] = (ts, num)
+        except Exception:
+            pass
+
+    for key, ticker in (("ndx", "^NDX"), ("spx", "^GSPC"), ("vix", "^VIX")):
+        entry = summary.get(key)
+        if isinstance(entry, dict):
+            _put(ticker, entry.get("date") or trade_date, entry.get("close"))
+
+    tnx_entry = summary.get("tnx")
+    if isinstance(tnx_entry, dict):
+        _put("^TNX", tnx_entry.get("date") or trade_date, tnx_entry.get("close"))
+
+    sentiment = data.get("sentiment") if isinstance(data.get("sentiment"), dict) else {}
+    for ind in sentiment.get("indicators") or []:
+        if isinstance(ind, dict) and "VXN" in str(ind.get("name") or ""):
+            _put("^VXN", trade_date, ind.get("value_text"))
+            break
+
+    for item in data.get("mag7") or []:
+        if isinstance(item, dict) and item.get("symbol"):
+            _put(str(item["symbol"]).strip().upper(), trade_date, item.get("close"))
+
+    return result
+
+
+def fetch_yahoo_chart_repair(ticker, timeout=8):
+    """拉取 Yahoo v8 短窗（5d）日线与 1d 元数据，用于检测并修补 yf.download 漏掉的紧邻前交易日。"""
+    sym = urllib.parse.quote(str(ticker or "").strip())
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}"
+    bars = {}
+    meta_out = {}
+
+    def _parse_trade_date(meta):
+        ts = meta.get("regularMarketTime")
+        if ts is None:
+            return ""
+        try:
+            return datetime.fromtimestamp(float(ts), tz=timezone.utc).astimezone(ET_TZ).strftime("%Y-%m-%d")
+        except Exception:
+            return ""
+
+    try:
+        res5 = requests.get(url, params={"range": "5d", "interval": "1d"}, headers=YAHOO_HEADERS, timeout=timeout)
+        if res5.status_code == 200:
+            r0 = ((res5.json().get("chart") or {}).get("result") or [None])[0]
+            if isinstance(r0, dict):
+                meta5 = r0.get("meta") or {}
+                timestamps = r0.get("timestamp") or []
+                quotes = ((r0.get("indicators") or {}).get("quote") or [{}])[0]
+                closes = quotes.get("close") if isinstance(quotes, dict) else []
+                for ts, c in zip(timestamps, closes or []):
+                    if ts is None or c is None:
+                        continue
+                    try:
+                        c_val = float(c)
+                        if not (math.isfinite(c_val) and c_val > 0):
+                            continue
+                        d_ts = pd.Timestamp(
+                            datetime.fromtimestamp(float(ts), tz=timezone.utc).astimezone(ET_TZ).strftime("%Y-%m-%d")
+                        ).normalize()
+                        bars[d_ts] = c_val
+                    except Exception:
+                        continue
+                meta_out = {
+                    "price": meta5.get("regularMarketPrice"),
+                    "chg_pct": meta5.get("regularMarketChangePercent"),
+                    "trade_date": _parse_trade_date(meta5),
+                    "prev_close": meta5.get("previousClose"),
+                }
+    except Exception:
+        pass
+
+    try:
+        res1 = requests.get(url, params={"range": "1d", "interval": "1d"}, headers=YAHOO_HEADERS, timeout=timeout)
+        if res1.status_code == 200:
+            r0 = ((res1.json().get("chart") or {}).get("result") or [None])[0]
+            if isinstance(r0, dict):
+                meta1 = r0.get("meta") or {}
+                prev_1d = meta1.get("previousClose")
+                if prev_1d is None:
+                    prev_1d = meta1.get("chartPreviousClose")
+                meta_out = {
+                    "price": meta1.get("regularMarketPrice") if meta1.get("regularMarketPrice") is not None else meta_out.get("price"),
+                    "chg_pct": meta1.get("regularMarketChangePercent") if meta1.get("regularMarketChangePercent") is not None else meta_out.get("chg_pct"),
+                    "trade_date": _parse_trade_date(meta1) or meta_out.get("trade_date", ""),
+                    "prev_close": prev_1d if prev_1d is not None else meta_out.get("prev_close"),
+                }
+    except Exception:
+        pass
+
+    if not bars and not meta_out:
+        return None
+    return {"bars": bars, "meta": meta_out}
+
+
+def _extract_verified_meta_prev(meta, last_date, cur_close):
+    """严格校验 Yahoo v8 1d 元数据与当前收盘一致且内部自洽；拒绝错位的 chartPreviousClose。"""
+    if not isinstance(meta, dict):
+        return None
+    try:
+        meta_price = float(meta["price"])
+        meta_prev = float(meta["prev_close"])
+        meta_chg = float(meta["chg_pct"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (
+        math.isfinite(meta_price) and meta_price > 0
+        and math.isfinite(meta_prev) and meta_prev > 0
+        and math.isfinite(meta_chg)
+        and math.isfinite(cur_close) and cur_close > 0
+    ):
+        return None
+
+    meta_date_str = str(meta.get("trade_date") or "").strip()
+    if not meta_date_str or meta_date_str != pd.Timestamp(last_date).strftime("%Y-%m-%d"):
+        return None
+
+    if abs(meta_price - cur_close) / cur_close > 0.002:
+        return None
+
+    calc_chg = (meta_price - meta_prev) / meta_prev * 100.0
+    if abs(calc_chg - meta_chg) > 0.15:
+        return None
+
+    return meta_prev
+
+
+def repair_daily_series(ticker, series, prev_closes=None, repair_fetcher=fetch_yahoo_chart_repair):
+    """确保日线序列末端两点为紧邻交易日，并在 Yahoo 盘后漏掉 T-1 收盘行时自动修补。
+
+    返回 (repaired_series, prev_close)：
+    - 无工作日缺口时直接采用同一序列相邻两点，不依赖 chartPreviousClose 或本地存储值。
+    - 存在工作日缺口时，依次用 Yahoo 短窗 5d 序列、本地前日快照（严格位于 prev_date 与 last_date 之间）、
+      以及经交易日/现价/regularMarketChangePercent 三重自洽校验的 Yahoo 1d 元数据补齐被漏掉的 T-1。
+    """
+    s = normalize_close_series(series)
+    if len(s) < 2:
+        return s, None
+
+    last_date = s.index[-1]
+    prev_date = s.index[-2]
+    cur_close = float(s.iloc[-1])
+    series_prev = float(s.iloc[-2])
+
+    gaps = missing_weekdays_between(prev_date, last_date)
+    if not gaps:
+        return s, series_prev
+
+    repair_data = None
+    if callable(repair_fetcher):
+        try:
+            repair_data = repair_fetcher(ticker)
+        except Exception:
+            repair_data = None
+
+    bars = (repair_data or {}).get("bars") if isinstance(repair_data, dict) else None
+    meta = (repair_data or {}).get("meta") if isinstance(repair_data, dict) else None
+    meta_prev = _extract_verified_meta_prev(meta, last_date, cur_close)
+
+    # 1) 优先用同一数据源（Yahoo v8 range=5d）中严格位于 (prev_date, last_date) 的真实日线收盘点补齐
+    if isinstance(bars, dict) and bars:
+        fill_points = {}
+        for d_raw, val_raw in bars.items():
+            try:
+                d_ts = pd.Timestamp(d_raw).normalize()
+                val = float(val_raw)
+                if prev_date < d_ts < last_date and math.isfinite(val) and val > 0:
+                    fill_points[d_ts] = val
+            except Exception:
+                continue
+        if fill_points:
+            s = pd.concat([s, pd.Series(fill_points, dtype=float)]).sort_index()
+            s = s[~s.index.duplicated(keep="last")]
+            return s, float(s.iloc[-2])
+
+    # 2) 若前一日 market.json 已记录严格位于 (prev_date, last_date) 的交易日，证明该日为真实交易日被 Yahoo 漏掉
+    snap_entry = (prev_closes or {}).get(ticker)
+    if snap_entry is not None:
+        try:
+            snap_date = pd.Timestamp(snap_entry[0]).normalize()
+            snap_close = float(snap_entry[1])
+            if prev_date < snap_date < last_date and math.isfinite(snap_close) and snap_close > 0:
+                fill_val = snap_close
+                if meta_prev is not None and abs(meta_prev - snap_close) / snap_close <= 0.005:
+                    fill_val = meta_prev
+                s = pd.concat([s, pd.Series([fill_val], index=[snap_date], dtype=float)]).sort_index()
+                s = s[~s.index.duplicated(keep="last")]
+                return s, float(s.iloc[-2])
+        except Exception:
+            pass
+
+    # 3) 无本地快照时，若经三重自洽校验的 meta_prev 与序列倒数第二点分歧，则确认漏掉 T-1
+    if meta_prev is not None and series_prev != 0:
+        series_chg = (cur_close - series_prev) / series_prev * 100.0
+        meta_chg = (cur_close - meta_prev) / meta_prev * 100.0
+        if abs(series_prev - meta_prev) / meta_prev > 0.002 and abs(series_chg - meta_chg) > 0.05:
+            if len(gaps) == 1:
+                s = pd.concat([s, pd.Series([meta_prev], index=[gaps[0]], dtype=float)]).sort_index()
+                s = s[~s.index.duplicated(keep="last")]
+                return s, float(s.iloc[-2])
+            return s, meta_prev
+
+    return s, series_prev
+
+
 def get_close_series(ticker, period="18mo", interval="1d"):
     try:
         df = yf.download(ticker, period=period, interval=interval, progress=False, auto_adjust=False)
@@ -35,9 +324,33 @@ def get_close_series(ticker, period="18mo", interval="1d"):
         close = df["Close"]
         if isinstance(close, pd.DataFrame):
             close = close.iloc[:, 0]
-        return close.dropna()
+        return normalize_close_series(close)
     except Exception:
         return pd.Series(dtype=float)
+
+
+def latest_stat(s, prev_close=None):
+    if s is None or len(s) < 2:
+        return {"close": None, "chg_pct": None, "date": "", "ret_1y": None, "ret_6m": None, "ret_1m": None, "ret_15d": None}
+    cur = float(s.iloc[-1])
+    prev = float(s.iloc[-2])
+    if prev_close is not None:
+        try:
+            pc = float(prev_close)
+            if math.isfinite(pc) and pc != 0:
+                prev = pc
+        except (TypeError, ValueError):
+            pass
+    chg_pct = calc_chg_pct(cur, prev)
+    return {
+        "close": round(cur, 2),
+        "chg_pct": chg_pct if chg_pct is not None else 0.0,
+        "date": s.index[-1].strftime("%Y-%m-%d"),
+        "ret_1y": period_return(s, 252),
+        "ret_6m": period_return(s, 126),
+        "ret_1m": period_return(s, 21),
+        "ret_15d": period_return(s, 15)
+    }
 
 
 def write_json_atomic(path, obj, compact=False):
@@ -444,42 +757,27 @@ def generate_ai_commentary(payload, target="ndx"):
 def main():
     os.makedirs("data", exist_ok=True)
 
+    prev_closes = load_previous_market_closes(OUTPUT_FILE)
+
     # 拉取全历史日线以支持 15天/30天/90天/365天/全部 以及 近252日/3年/5年/10年/成立以来 回撤图谱
-    ndx_s = get_close_series("^NDX", "max")
-    spx_s = get_close_series("^GSPC", "max")
+    ndx_s, ndx_prev = repair_daily_series("^NDX", get_close_series("^NDX", "max"), prev_closes=prev_closes)
+    spx_s, spx_prev = repair_daily_series("^GSPC", get_close_series("^GSPC", "max"), prev_closes=prev_closes)
     if len(ndx_s) < 2 or len(spx_s) < 2:
         print(f"警告：核心指数数据不足（NDX={len(ndx_s)}, SPX={len(spx_s)}），保留现有 {OUTPUT_FILE} 不覆盖")
         return False
 
-    vix_s = get_close_series("^VIX", "3mo")
-    vxn_s = get_close_series("^VXN", "3mo")
-    tnx_s = get_close_series("^TNX", "1mo")
+    vix_s, vix_prev = repair_daily_series("^VIX", get_close_series("^VIX", "3mo"), prev_closes=prev_closes)
+    vxn_s, vxn_prev = repair_daily_series("^VXN", get_close_series("^VXN", "3mo"), prev_closes=prev_closes)
+    tnx_s, tnx_prev = repair_daily_series("^TNX", get_close_series("^TNX", "1mo"), prev_closes=prev_closes)
 
-    def latest_stat(s):
-        if s is None or len(s) < 2:
-            return {"close": None, "chg_pct": None, "date": "", "ret_1y": None, "ret_6m": None, "ret_1m": None, "ret_15d": None}
-        cur, prev = float(s.iloc[-1]), float(s.iloc[-2])
-        chg_pct = round((cur - prev) / prev * 100, 2) if prev != 0 else 0.0
-        return {
-            "close": round(cur, 2),
-            "chg_pct": chg_pct,
-            "date": s.index[-1].strftime("%Y-%m-%d"),
-            "ret_1y": period_return(s, 252),
-            "ret_6m": period_return(s, 126),
-            "ret_1m": period_return(s, 21),
-            "ret_15d": period_return(s, 15)
-        }
-
-    ndx_stat = latest_stat(ndx_s)
-    spx_stat = latest_stat(spx_s)
+    ndx_stat = latest_stat(ndx_s, prev_close=ndx_prev)
+    spx_stat = latest_stat(spx_s, prev_close=spx_prev)
     vix_val = round(float(vix_s.iloc[-1]), 2) if not vix_s.empty else None
-    vix_prev = float(vix_s.iloc[-2]) if len(vix_s) >= 2 else 0.0
-    vix_chg = round((float(vix_s.iloc[-1]) - vix_prev) / vix_prev * 100, 2) if len(vix_s) >= 2 and vix_prev != 0 else None
+    vix_chg = calc_chg_pct(float(vix_s.iloc[-1]), vix_prev) if len(vix_s) >= 2 else None
     vxn_val = round(float(vxn_s.iloc[-1]), 2) if not vxn_s.empty else None
-    vxn_prev = float(vxn_s.iloc[-2]) if len(vxn_s) >= 2 else 0.0
-    vxn_chg = round((float(vxn_s.iloc[-1]) - vxn_prev) / vxn_prev * 100, 2) if len(vxn_s) >= 2 and vxn_prev != 0 else None
+    vxn_chg = calc_chg_pct(float(vxn_s.iloc[-1]), vxn_prev) if len(vxn_s) >= 2 else None
     tnx_cur = round(float(tnx_s.iloc[-1]), 2) if not tnx_s.empty else 0.0
-    tnx_chg_bp = round(float(tnx_s.iloc[-1] - tnx_s.iloc[-2]) * 100, 1) if len(tnx_s) >= 2 else 0.0
+    tnx_chg_bp = round((float(tnx_s.iloc[-1]) - float(tnx_prev)) * 100, 1) if (len(tnx_s) >= 2 and tnx_prev is not None) else 0.0
 
     spx_pe = fetch_etf_pe("SPY", 23.6)
     ndx_pe = fetch_etf_pe("QQQ", 27.0)
@@ -487,11 +785,10 @@ def main():
 
     mag7_list = []
     for sym, cn_name in MAG7.items():
-        s = get_close_series(sym, "5d")
-        if len(s) >= 2:
-            prev_p = float(s.iloc[-2])
-            if prev_p != 0:
-                pct = round((float(s.iloc[-1]) - prev_p) / prev_p * 100, 2)
+        s, prev_p = repair_daily_series(sym, get_close_series(sym, "10d"), prev_closes=prev_closes)
+        if len(s) >= 2 and prev_p:
+            pct = calc_chg_pct(float(s.iloc[-1]), prev_p)
+            if pct is not None:
                 mag7_list.append({"symbol": sym, "name": cn_name, "close": round(float(s.iloc[-1]), 2), "chg_pct": pct})
 
     ma200_raw = float(ndx_s.rolling(200, min_periods=1).mean().iloc[-1]) if not ndx_s.empty else None

@@ -9,6 +9,49 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// 财联社美股收盘稿：抓电报列表当天标题以「美股收盘」开头的稿件，取标题+原文摘句+链接。
+// 抓不到返回 null，不影响日报推送。零 token 纯抓取。
+async function fetchClsClose() {
+  try {
+    const res = await fetch("https://m.cls.cn/telegraph", {
+      headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)" },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return null;
+    const html = await res.text();
+    const i = html.indexOf("__NEXT_DATA__");
+    if (i < 0) return null;
+    const s = html.slice(i);
+    let jsonText = s.slice(s.indexOf("{"));
+    const end = jsonText.indexOf("</script>");
+    if (end > 0) jsonText = jsonText.slice(0, end);
+    jsonText = jsonText.trim().replace(/;$/, "");
+    const data = JSON.parse(jsonText);
+    let found = null;
+    const walk = (o) => {
+      if (found || !o || typeof o !== "object") return;
+      if (typeof o.title === "string" && o.title.startsWith("美股收盘") && o.id) { found = o; return; }
+      for (const v of Object.values(o)) walk(v);
+    };
+    walk(data);
+    if (!found) return null;
+    const todayBj = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+    if (found.ctime) {
+      const d = new Date(found.ctime * 1000 + 8 * 3600 * 1000).toISOString().slice(0, 10);
+      if (d !== todayBj) return null;
+    }
+    let text = String(found.brief || found.content || "").replace(/<[^>]+>/g, "").trim();
+    text = text.replace("【" + found.title + "】", "").replace(/^财联社\d+月\d+日电[，,]\s*/, "").trim();
+    if (text.length > 300) {
+      const cut = text.slice(0, 300);
+      text = cut.includes("。") ? cut.slice(0, cut.lastIndexOf("。") + 1) : cut + "…";
+    }
+    return { title: found.title, excerpt: text, url: "https://m.cls.cn/detail/" + found.id };
+  } catch {
+    return null;
+  }
+}
+
 function resolveBarkEndpoint(settings) {
   const rawBase = (String(settings?.barkUrl || "").trim() || "https://api.day.app").replace(/\/+$/, "");
   let u;
@@ -384,7 +427,9 @@ export async function onRequestPost({ request, env }) {
         ? parts.join(" · ")
         : (typeof m.summary === "string" ? m.summary : (m.text || `标普/纳指数据已更新 (${m.trade_date || m.date || "今日"})`));
 
-      await sendBark(settings, "美股大盘与情绪日报", String(summaryText).slice(0, 450));
+      const cls = await fetchClsClose();
+      const clsText = cls ? "\n\n财联社：" + cls.title + (cls.excerpt ? "\n" + cls.excerpt : "") + "\n" + cls.url : "";
+      await sendBark(settings, "美股大盘与情绪日报", (String(summaryText).slice(0, 450) + clsText).slice(0, 1200));
       return Response.json({ ok: true, msg: "已推送 Bark：美股收盘日报" });
     }
 
