@@ -91,3 +91,14 @@
 ## 免责声明
 
 本项目所展示的基金净值、申购额度、场内 ETF 溢价率及市场情绪指标均来源于公开网络数据，仅供参考与个人研究使用，不构成任何投资建议。基金投资有风险，请结合官方公告与自身风险承受能力审慎决策。
+
+## 流量路线与 CDN 约束（2026-12-24 实测，湖北黄冈电信）
+
+- 电信直连 Vercel 新加坡 sin1：RTT 197-245ms、丢包 10-60%，无缓存首访可达分钟级；Vercel 无 HTTP/3。不要把国内直连入口放 Vercel。
+- Fast1 香港 CN2：15-33ms、0 丢包、支持 h3。不支持泛域名，子站逐个接入；支持根域名，额度不止 2 个。
+- Cloudflare anycast 免费版不能选区域，电信常绕荷兰 AMS，比 Vercel 还慢；不要指望 CF 直连加速国内。
+- youranzi.de：Fast1 香港 -> dashboard-origin.youranzi.de（Vercel 静态壳）-> api.youranzi.de（CF Pages）。vercel.json 用 routes 按 host 反代 auth/qdii；routes 与 headers 混用会让 headers 全失效，缓存/安全头必须写进 routes。
+- auth.youranzi.de：Fast1 香港 -> dashboard-origin（Vercel host 路由）-> auth-origin.youranzi.de（CF Worker）。Fast1 源站不能直连 auth-origin（SNI/Host 对不上、CF 拦回源，502/403）；登录页 no-store 不缓存，Fast1 命中率 0 正常；CORS 保持关闭；Passkey 绑 auth 域名，不要改路径反代。
+- blog.youranzi.de：Fast1 香港 -> blog-origin（Vercel）。
+- qdii.youranzi.de：EdgeOne 海外免费版 -> CF Pages（2026-12-24 切 Vercel 后因电信慢已退回；qdii-origin 绑定与 vercel.json 规则保留，再切只改 DNS）。
+- 回滚：主域 @ 改回 ac216322cfba0aae.vercel-dns-017.com；auth 改回同值；qdii 改回 qdii.youranzi.de.eo.dnse3.com。
