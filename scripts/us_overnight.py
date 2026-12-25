@@ -3,7 +3,7 @@ import math
 import os
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 try:
@@ -86,11 +86,76 @@ def _default_http_get(url, params=None, headers=None, timeout=8):
         return status, data
 
 
-def get_us_session_info(now_dt=None):
-    """识别当前美东时间及是否处于美股 23x5 夜盘窗口（自动兼容夏令时/冬令时）。
+def _easter_sunday(year):
+    """Meeus/Jones/Butcher Gregorian Easter algorithm."""
+    a = year % 19
+    b = year // 100
+    c = year % 100
+    d = b // 4
+    e = b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i = c // 4
+    k = c % 4
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    month = (h + l - 7 * m + 114) // 31
+    day = ((h + l - 7 * m + 114) % 31) + 1
+    return date(year, month, day)
 
-    夜盘窗口：美东时间 21:00 至次日 04:00；
-    排除周末休市时段：美东周五 20:00 至周日 21:00。
+
+def _observed_date(d):
+    if d.weekday() == 5:  # Saturday -> Friday
+        return d - timedelta(days=1)
+    if d.weekday() == 6:  # Sunday -> Monday
+        return d + timedelta(days=1)
+    return d
+
+
+def _nth_weekday(year, month, weekday, n):
+    first = date(year, month, 1)
+    offset = (weekday - first.weekday()) % 7
+    return first + timedelta(days=offset + (n - 1) * 7)
+
+
+def _last_weekday(year, month, weekday):
+    nxt = date(year + (1 if month == 12 else 0), 1 if month == 12 else month + 1, 1)
+    last = nxt - timedelta(days=1)
+    offset = (last.weekday() - weekday) % 7
+    return last - timedelta(days=offset)
+
+
+def get_us_market_holidays(year):
+    """NYSE/NASDAQ 法定全天休市日集合。"""
+    holidays = {
+        _observed_date(date(year, 1, 1)),                # New Year's Day
+        _nth_weekday(year, 1, 0, 3),                     # MLK Jr. Day (3rd Mon Jan)
+        _nth_weekday(year, 2, 0, 3),                     # Presidents' Day (3rd Mon Feb)
+        _easter_sunday(year) - timedelta(days=2),        # Good Friday
+        _last_weekday(year, 5, 0),                       # Memorial Day (last Mon May)
+        _observed_date(date(year, 6, 19)),               # Juneteenth
+        _observed_date(date(year, 7, 4)),                # Independence Day
+        _nth_weekday(year, 9, 0, 1),                     # Labor Day (1st Mon Sep)
+        _nth_weekday(year, 11, 3, 4),                    # Thanksgiving (4th Thu Nov)
+        _observed_date(date(year, 12, 25)),              # Christmas Day
+    }
+    # If Jan 1 of next year is Saturday, observed on Dec 31 of current year
+    next_ny = _observed_date(date(year + 1, 1, 1))
+    if next_ny.year == year:
+        holidays.add(next_ny)
+    return holidays
+
+
+def is_us_market_holiday(et_date):
+    return et_date in get_us_market_holidays(et_date.year)
+
+
+def get_us_session_info(now_dt=None):
+    """识别当前美东时间及是否处于美股 24x5 夜盘窗口（自动兼容夏令时/冬令时与美股休市日）。
+
+    Blue Ocean ATS 夜盘窗口：美东时间周日至周四 20:00 至次日 04:00（覆盖冬令时北京 09:00-10:00）；
+    排除周末休市（美东周五 20:00 至周日 20:00）及美股法定全天休市日。
     """
     if now_dt is None:
         et_dt = datetime.now(ET_TZ)
@@ -105,11 +170,11 @@ def get_us_session_info(now_dt=None):
     tz_abbr = et_dt.tzname() or "ET"
     et_str = et_dt.strftime("%Y-%m-%d %H:%M:%S")
 
-    # 周末休市：周五 20:00 起至周日 21:00 前
+    # 周末休市：周五 20:00 起至周日 20:00 前
     is_weekend_closed = (
         (wd == 4 and hour >= 20)
         or (wd == 5)
-        or (wd == 6 and hour < 21)
+        or (wd == 6 and hour < 20)
     )
     if is_weekend_closed:
         return {
@@ -120,8 +185,19 @@ def get_us_session_info(now_dt=None):
             "reason": "weekend_closed",
         }
 
-    # 夜盘窗口：21:00 <= t < 24:00 或 00:00 <= t < 04:00
-    if hour >= 21 or hour < 4:
+    # 美股法定休市日判断：20:00 起夜盘归属次日交易日；其余时段归属当日
+    trade_date = (et_dt.date() + timedelta(days=1)) if hour >= 20 else et_dt.date()
+    if is_us_market_holiday(trade_date):
+        return {
+            "is_overnight": False,
+            "session": "holiday_closed",
+            "et_time": f"{et_str} {tz_abbr}",
+            "et_tz": tz_abbr,
+            "reason": "us_market_holiday",
+        }
+
+    # 夜盘窗口：20:00 <= t < 24:00 或 00:00 <= t < 04:00（兼容冬令时北京 09:00-10:00）
+    if hour >= 20 or hour < 4:
         return {
             "is_overnight": True,
             "session": "overnight",
@@ -134,10 +210,8 @@ def get_us_session_info(now_dt=None):
         session = "pre_market"
     elif (hour == 9 and minute >= 30) or (10 <= hour < 16):
         session = "regular"
-    elif 16 <= hour < 20:
-        session = "post_market"
     else:
-        session = "maintenance"
+        session = "post_market"
 
     return {
         "is_overnight": False,
@@ -207,11 +281,23 @@ def fetch_yahoo_v8_quote(symbol, timeout=8, http_get=None):
                     latest_price = cand
                     break
 
+        has_regular_close = regular_close is not None
         if regular_close is None:
             regular_close = prev_close
 
-        if latest_price is None or regular_close is None:
+        if latest_price is None or (regular_close is None and prev_close is None):
             return None, "yahoo:missing_price"
+
+        reported_chg_pct = None
+        for pct_key in ("overnightMarketChangePercent", "postMarketChangePercent", "preMarketChangePercent"):
+            cand_pct = _to_float(meta.get(pct_key))
+            if cand_pct is not None:
+                reported_chg_pct = round(cand_pct, 2)
+                break
+        if reported_chg_pct is None and not has_regular_close:
+            cand_reg_pct = _to_float(meta.get("regularMarketChangePercent"))
+            if cand_reg_pct is not None:
+                reported_chg_pct = round(cand_reg_pct, 2)
 
         volume_5m = None
         if volumes:
@@ -234,8 +320,10 @@ def fetch_yahoo_v8_quote(symbol, timeout=8, http_get=None):
             "symbol": sym,
             "data_source": "yahoo",
             "latest_price": round(latest_price, 4),
-            "regular_close": round(regular_close, 4),
+            "regular_close": round(regular_close, 4) if has_regular_close else None,
             "prev_close": round(prev_close, 4) if prev_close is not None else round(regular_close, 4),
+            "reported_chg_pct": reported_chg_pct,
+            "chg_basis": "regular_close" if has_regular_close else "prev_close",
             "volume_5m": volume_5m,
             "bid": round(bid, 4) if bid is not None else None,
             "ask": round(ask, 4) if ask is not None else None,
@@ -244,7 +332,7 @@ def fetch_yahoo_v8_quote(symbol, timeout=8, http_get=None):
         return None, f"yahoo:{type(exc).__name__}"
 
 
-def fetch_eastmoney_quote(symbol, timeout=8, http_get=None):
+def fetch_eastmoney_quote(symbol, timeout=8, http_get=None, known_regular_close=None):
     """第二优先级（国内直连备选）：东方财富美股实时行情接口。"""
     sym = str(symbol or "").strip().upper()
     getter = http_get or _default_http_get
@@ -301,13 +389,19 @@ def fetch_eastmoney_quote(symbol, timeout=8, http_get=None):
         ):
             bid, ask = None, None
 
+        raw_f170 = _to_float(data.get("f170"))
+        reported_chg_pct = round(raw_f170 / 100.0, 2) if raw_f170 is not None else None
+        reg_close = _to_pos_float(known_regular_close)
+
         return {
             "symbol": sym,
             "secid": secid,
             "data_source": "eastmoney",
             "latest_price": round(latest_price, 4),
-            "regular_close": round(prev_close, 4),
+            "regular_close": round(reg_close, 4) if reg_close is not None else None,
             "prev_close": round(prev_close, 4),
+            "reported_chg_pct": reported_chg_pct,
+            "chg_basis": "regular_close" if reg_close is not None else "prev_close",
             "volume_5m": round(volume, 2) if volume is not None else None,
             "bid": round(bid, 4) if bid is not None else None,
             "ask": round(ask, 4) if ask is not None else None,
@@ -316,7 +410,7 @@ def fetch_eastmoney_quote(symbol, timeout=8, http_get=None):
         return None, f"eastmoney:{type(exc).__name__}"
 
 
-def fetch_finnhub_quote(symbol, api_key=None, timeout=8, http_get=None):
+def fetch_finnhub_quote(symbol, api_key=None, timeout=8, http_get=None, known_regular_close=None):
     """第三优先级（最终兜底）：Finnhub Quote 接口。未配置 FINNHUB_API_KEY 时优雅跳过。"""
     sym = str(symbol or "").strip().upper()
     token = (api_key if api_key is not None else os.getenv("FINNHUB_API_KEY", "")).strip()
@@ -337,12 +431,18 @@ def fetch_finnhub_quote(symbol, api_key=None, timeout=8, http_get=None):
         if latest_price is None or prev_close is None:
             return None, "finnhub:missing_price"
 
+        raw_dp = _to_float(payload.get("dp"))
+        reported_chg_pct = round(raw_dp, 2) if raw_dp is not None else None
+        reg_close = _to_pos_float(known_regular_close)
+
         return {
             "symbol": sym,
             "data_source": "finnhub",
             "latest_price": round(latest_price, 4),
-            "regular_close": round(prev_close, 4),
+            "regular_close": round(reg_close, 4) if reg_close is not None else None,
             "prev_close": round(prev_close, 4),
+            "reported_chg_pct": reported_chg_pct,
+            "chg_basis": "regular_close" if reg_close is not None else "prev_close",
             "volume_5m": None,
             "bid": None,
             "ask": None,
@@ -351,7 +451,7 @@ def fetch_finnhub_quote(symbol, api_key=None, timeout=8, http_get=None):
         return None, f"finnhub:{type(exc).__name__}"
 
 
-def fetch_us_quote_with_fallback(symbol, finnhub_api_key=None, timeout=8, http_get=None):
+def fetch_us_quote_with_fallback(symbol, finnhub_api_key=None, timeout=8, http_get=None, known_regular_close=None):
     """三数据源自动降级链：Yahoo Finance v8 -> 东方财富 -> Finnhub。"""
     sym = str(symbol or "").strip().upper()
     errors = []
@@ -361,12 +461,16 @@ def fetch_us_quote_with_fallback(symbol, finnhub_api_key=None, timeout=8, http_g
         return {"ok": True, **q, "source_errors": errors}
     errors.append(err)
 
-    q, err = fetch_eastmoney_quote(sym, timeout=timeout, http_get=http_get)
+    q, err = fetch_eastmoney_quote(
+        sym, timeout=timeout, http_get=http_get, known_regular_close=known_regular_close
+    )
     if q is not None:
         return {"ok": True, **q, "source_errors": errors}
     errors.append(err)
 
-    q, err = fetch_finnhub_quote(sym, api_key=finnhub_api_key, timeout=timeout, http_get=http_get)
+    q, err = fetch_finnhub_quote(
+        sym, api_key=finnhub_api_key, timeout=timeout, http_get=http_get, known_regular_close=known_regular_close
+    )
     if q is not None:
         return {"ok": True, **q, "source_errors": errors}
     errors.append(err)
@@ -378,6 +482,8 @@ def fetch_us_quote_with_fallback(symbol, finnhub_api_key=None, timeout=8, http_g
         "latest_price": None,
         "regular_close": None,
         "prev_close": None,
+        "reported_chg_pct": None,
+        "chg_basis": None,
         "volume_5m": None,
         "bid": None,
         "ask": None,
@@ -427,6 +533,9 @@ def validate_overnight_quote(
 
     latest_price = _to_pos_float(quote.get("latest_price"))
     regular_close = _to_pos_float(quote.get("regular_close"))
+    prev_close = _to_pos_float(quote.get("prev_close"))
+    reported_chg_pct = _to_float(quote.get("reported_chg_pct"))
+    chg_basis = quote.get("chg_basis") or ("regular_close" if regular_close is not None else "prev_close")
     volume_5m = _to_nonneg_float(quote.get("volume_5m"))
     bid = _to_pos_float(quote.get("bid"))
     ask = _to_pos_float(quote.get("ask"))
@@ -439,18 +548,32 @@ def validate_overnight_quote(
         if volume_5m < vol_limit:
             failures.append(f"low_volume({int(round(volume_5m))}<{vol_limit})")
 
-    # 防线 B：单边振幅熔断
+    # 防线 B：单边振幅熔断（严格区分 regular_close 与 prev_close，优先使用数据源官方涨跌幅字段）
     overnight_chg_pct = None
     deviation_pct = None
-    if latest_price is None or regular_close is None:
+    if latest_price is None:
         failures.append("missing_price")
-    else:
+    elif regular_close is not None:
         executed.append("price_deviation")
-        raw_chg = (latest_price - regular_close) / regular_close * 100.0
+        if chg_basis == "regular_close" and quote.get("data_source") == "yahoo" and reported_chg_pct is not None:
+            raw_chg = reported_chg_pct
+        else:
+            raw_chg = (latest_price - regular_close) / regular_close * 100.0
         overnight_chg_pct = round(raw_chg, 2)
         deviation_pct = round(abs(raw_chg), 2)
         if abs(raw_chg) > dev_limit:
             failures.append(f"price_deviation({deviation_pct:.2f}%>{dev_limit:.1f}%)")
+    else:
+        # 缺少常规收盘价（如东财/Finnhub 降级且未传入 known_regular_close）：
+        # 优先读取数据源现成的 f170/dp 供观测，但不得拿 prev_close 冒充 regular_close 叠进动态溢价。
+        if reported_chg_pct is not None:
+            overnight_chg_pct = round(reported_chg_pct, 2)
+            deviation_pct = round(abs(reported_chg_pct), 2)
+        elif prev_close is not None:
+            raw_chg = (latest_price - prev_close) / prev_close * 100.0
+            overnight_chg_pct = round(raw_chg, 2)
+            deviation_pct = round(abs(raw_chg), 2)
+        failures.append("missing_regular_close")
 
     # 防线 C：买卖价差过滤
     spread_pct = None
@@ -510,6 +633,7 @@ def get_us_overnight_quote(
         finnhub_api_key=finnhub_api_key,
         timeout=timeout,
         http_get=http_get,
+        known_regular_close=known_regular_close,
     )
     if not fetched["ok"]:
         reg = _to_pos_float(known_regular_close)

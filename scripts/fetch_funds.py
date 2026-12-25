@@ -1388,6 +1388,14 @@ def main():
     prev_fund_history = load_json(FUND_HISTORY_FILE, {})
     if not isinstance(prev_fund_history, dict):
         prev_fund_history = {}
+    prev_output = load_json(OUTPUT_FILE, {})
+    if not isinstance(prev_output, dict):
+        prev_output = {}
+    prev_funds_by_code = {}
+    for bucket in ("nasdaq", "sp500"):
+        for item in prev_output.get(bucket) or []:
+            if isinstance(item, dict) and item.get("code"):
+                prev_funds_by_code[str(item["code"]).zfill(6)] = item
 
     purchase_df = fetch_with_retry(ak.fund_purchase_em)
     if purchase_df is None or purchase_df.empty:
@@ -1399,12 +1407,21 @@ def main():
         print(f"警告：fund_purchase_em 缺少必要字段，保留现有 {OUTPUT_FILE} 不覆盖")
         return False
 
+    rank_fetch_failed = False
     try:
         rank_df = fetch_with_retry(ak.fund_open_fund_rank_em, symbol="全部")
-    except Exception:
+    except Exception as exc:
+        print(f"警告：fund_open_fund_rank_em 抓取失败 ({type(exc).__name__}: {exc})，将对缺失净值/收益字段保留上一版有效值")
         rank_df = pd.DataFrame(columns=["基金代码", "近1年", "日期", "单位净值", "日增长率"])
+        rank_fetch_failed = True
     if rank_df is None or rank_df.empty or "基金代码" not in rank_df.columns:
+        if not rank_fetch_failed:
+            print("警告：fund_open_fund_rank_em 返回空表，将对缺失净值/收益字段保留上一版有效值")
         rank_df = pd.DataFrame(columns=["基金代码", "近1年", "日期", "单位净值", "日增长率"])
+        rank_fetch_failed = True
+    if rank_fetch_failed and not prev_funds_by_code:
+        print(f"警告：rank_df 缺失且无历史 {OUTPUT_FILE} 可回填，放弃覆盖写入")
+        return False
 
     purchase_df["基金代码"] = purchase_df["基金代码"].astype(str).str.zfill(6)
     rank_df["基金代码"] = rank_df["基金代码"].astype(str).str.zfill(6)
@@ -1510,19 +1527,24 @@ def main():
                 if fee_info.get("purchase_fee_orig", 0) == 0:
                     fee_info["purchase_fee_orig"] = round(fallback_fee * 10, 2)
 
+        prev_item = prev_funds_by_code.get(code) or {}
         y1_val = safe_float(row.get("近1年"), 2)
         daily_chg = safe_float(row.get("日增长率"), 2) if "日增长率" in row else None
         scale_val = fee_info.get("scale")
         if y1_val is None:
-            y1_val = pz_1y
+            y1_val = pz_1y if pz_1y is not None else prev_item.get("return_1y")
+        if daily_chg is None and rank_fetch_failed:
+            daily_chg = prev_item.get("daily_chg")
         if scale_val is None:
-            scale_val = pz_scale
+            scale_val = pz_scale if pz_scale is not None else prev_item.get("scale")
 
         agency_num = quota["agency_limit_num"]
         direct_num = quota["direct_limit_num"]
         max_quota_val, quota_status = compute_fund_history_quota(quota)
         latest_nav_val = safe_float(row.get("单位净值"), 4)
         nav_date_str = str(row["日期"]) if pd.notna(row["日期"]) else ""
+        if not nav_date_str and rank_fetch_failed:
+            nav_date_str = str(prev_item.get("nav_date") or "")
         fund_history[code] = update_fund_history_entry(
             prev_fund_history.get(code),
             pz_nav_map,
@@ -1571,6 +1593,9 @@ def main():
 
     etf_list, etf_history, us_overnight_meta = fetch_etf_list(fees_cache, today_utc, now_dt=today_utc)
     active_top5 = build_active_top5(purchase_df, rank_df)
+    if not active_top5 and isinstance(prev_output.get("active_top5"), list) and prev_output["active_top5"]:
+        print("警告：active_top5 抓取为空，保留上一版 active_top5")
+        active_top5 = prev_output["active_top5"]
 
     # 原子落盘数据与缓存（推送已统一交由 Cloudflare Pages Functions /api/cron 负责）
     fees_cache.pop("__last_limits__", None)

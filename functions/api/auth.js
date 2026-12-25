@@ -47,8 +47,21 @@ async function sha256(data) {
   return new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
 }
 
+const PBKDF2_ITERATIONS = 100000;
+
 async function hashPassword(password, salt) {
   return toHex(await sha256(`${salt}:${password}`));
+}
+
+async function hashPasswordPbkdf2(password, iterations = PBKDF2_ITERATIONS) {
+  const saltBytes = crypto.getRandomValues(new Uint8Array(16));
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw", encoder.encode(String(password)), "PBKDF2", false, ["deriveBits"]
+  );
+  const derived = new Uint8Array(
+    await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: saltBytes, iterations }, keyMaterial, 256)
+  );
+  return `pbkdf2_sha256$${iterations}$${toHex(saltBytes)}$${toHex(derived)}`;
 }
 
 // 兼容安全修复升级后的 PBKDF2 哈希（pbkdf2_sha256$迭代次数$salt_hex$hash_hex）。
@@ -285,14 +298,13 @@ export async function onRequestPost(context) {
       return jsonRes({ ok: false, message: "该用户名已被注册，请直接登录" }, 409);
     }
 
-    const salt = toHex(crypto.getRandomValues(new Uint8Array(8)));
-    const hash = await hashPassword(password, salt);
+    const hash = await hashPasswordPbkdf2(password);
     const nowIso = new Date().toISOString();
     const role = isSuperAdmin(username, env) ? "admin" : "user";
 
     await env.AUTH_KV.put(
       key,
-      JSON.stringify({ username, role, salt, hash, invite_code: inviteCode, passkeys: [], created_at: nowIso })
+      JSON.stringify({ username, role, hash, invite_code: inviteCode, passkeys: [], created_at: nowIso })
     );
     await env.AUTH_KV.put(inviteUsedKey, JSON.stringify({ used_by: username, used_at: nowIso }));
 
@@ -315,12 +327,21 @@ export async function onRequestPost(context) {
     const recordRaw = await env.AUTH_KV.get(key);
     if (!recordRaw) return jsonRes({ ok: false, message: "账号不存在或密码错误" }, 401);
     const record = safeJsonParse(recordRaw, null);
-    if (!record || !record.salt || !record.hash) return jsonRes({ ok: false, message: "账号不存在或密码错误" }, 401);
+    if (!record || !record.hash) return jsonRes({ ok: false, message: "账号不存在或密码错误" }, 401);
     if (!(await verifyPasswordCompat(password, record))) return jsonRes({ ok: false, message: "账号不存在或密码错误" }, 401);
 
     const role = isSuperAdmin(record.username, env) ? "admin" : "user";
+    let needPersist = false;
     if (record.role !== role) {
       record.role = role;
+      needPersist = true;
+    }
+    if (!String(record.hash).startsWith("pbkdf2_sha256$")) {
+      record.hash = await hashPasswordPbkdf2(password);
+      delete record.salt;
+      needPersist = true;
+    }
+    if (needPersist) {
       await env.AUTH_KV.put(key, JSON.stringify(record));
     }
     const user = { username: record.username, role, exp };
@@ -669,13 +690,12 @@ export async function onRequestPost(context) {
     const uKey = `user:${curUser.username.toLowerCase()}`;
     const uRaw = await env.AUTH_KV.get(uKey);
     const uRec = safeJsonParse(uRaw, null);
-    if (!uRec || !uRec.salt || !uRec.hash) return jsonRes({ ok: false, message: "用户记录不存在" }, 404);
+    if (!uRec || !uRec.hash) return jsonRes({ ok: false, message: "用户记录不存在" }, 404);
     if (!(await verifyPasswordCompat(oldPass, uRec))) {
       return jsonRes({ ok: false, message: "当前密码不正确" }, 401);
     }
-    const newSalt = toHex(crypto.getRandomValues(new Uint8Array(8)));
-    uRec.salt = newSalt;
-    uRec.hash = await hashPassword(newPass, newSalt);
+    uRec.hash = await hashPasswordPbkdf2(newPass);
+    delete uRec.salt;
     await env.AUTH_KV.put(uKey, JSON.stringify(uRec));
     return jsonRes({ ok: true, message: "密码修改成功" });
   }

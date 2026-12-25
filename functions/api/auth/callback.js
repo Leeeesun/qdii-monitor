@@ -1,5 +1,5 @@
-const OAUTH_TOKEN_URL = "https://auth.youranzi.de/oauth/token";
-const OAUTH_USER_URL = "https://auth.youranzi.de/api/user";
+const OAUTH_TOKEN_URL = "https://auth-origin.youranzi.de/oauth/token";
+const OAUTH_USER_URL = "https://auth-origin.youranzi.de/api/user";
 const OAUTH_CLIENT_ID = "qdii";
 // EdgeOne 回源时请求 Host 会变成 qdii-monitor.pages.dev，不能用请求 origin；
 // 全部跳转目标固定为本站公开 origin。

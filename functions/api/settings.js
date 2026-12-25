@@ -123,7 +123,10 @@ async function fetchHubTasks(env) {
     headers: { Authorization: `Bearer ${env.INTERNAL_SECRET || ""}` },
     signal: AbortSignal.timeout(8000)
   });
-  if (!res.ok) return {};
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(`读取调度中心任务失败 (${res.status}): ${errText.slice(0, 120)}`);
+  }
   const data = await res.json();
   const map = {};
   for (const t of data.tasks || []) map[t.id] = t;
@@ -226,17 +229,26 @@ export async function onRequestPost({ request, env }) {
   const cronUrl = `${PUBLIC_ORIGIN}/api/cron`;
   const authHeaderJson = JSON.stringify({ Authorization: `Bearer ${env.INTERNAL_SECRET}` });
 
-  // 1. 业务配置写入 AUTH_KV
+  // 1. 先读取调度中心现有任务，失败时直接中止同步，避免拿默认 days/holidayMode 覆盖自定义排期
+  let hubMap;
+  try {
+    hubMap = await fetchHubTasks(env);
+  } catch (e) {
+    return Response.json(
+      { ok: false, message: `读取调度中心失败，已中止同步以防覆盖排期：${String(e?.message || e)}` },
+      { status: 502 }
+    );
+  }
+
+  // 2. 业务配置写入 AUTH_KV
   await env.AUTH_KV.put("push_settings", JSON.stringify(body));
 
-  // 2. 定时规则与开关同步到 cron.youranzi.de
+  // 3. 定时规则与开关同步到 cron.youranzi.de
   const syncList = [
     { id: "qdii-push-quota", enabled: Boolean(body.quotaEnabled), time: body.quotaTime },
     { id: "qdii-push-premium", enabled: Boolean(body.premiumEnabled), time: body.premiumTime },
     { id: "qdii-push-market", enabled: Boolean(body.marketEnabled), time: body.marketTime }
   ];
-
-  const hubMap = await fetchHubTasks(env).catch(() => ({}));
 
   await Promise.all(syncList.map((item) => {
     const def = TASK_DEFS[item.id];

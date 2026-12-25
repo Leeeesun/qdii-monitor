@@ -4222,30 +4222,15 @@
       return `${num.toLocaleString()} 元`;
     }
 
-    function seededRand(seedStr) {
-      let h = 2166136261;
-      for (let i = 0; i < seedStr.length; i++) {
-        h ^= seedStr.charCodeAt(i);
-        h = Math.imul(h, 16777619);
-      }
-      return () => {
-        h += 0x6D2B79F5;
-        let t = Math.imul(h ^ (h >>> 15), 1 | h);
-        t ^= t + Math.imul(t ^ (t >>> 7), 61 | t);
-        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-      };
-    }
-
     function buildQuotaAndScaleArrays(dates, item, hist) {
-      const curMax = getMaxQuotaNum(item);
       const capNum = (v) => (v >= 999999999 ? 100000 : Math.max(0, Number(v) || 0));
-      const capDisplay = capNum(curMax);
-      const curStatus = curMax > 0 ? "open" : "stop";
 
-      let quotas;
-      let statuses;
+      let quotas = null;
+      let statuses = null;
+      let hasRealQuota = false;
       const qRows = hist && Array.isArray(hist.quotas) ? hist.quotas.filter(r => Array.isArray(r) && r.length >= 3) : [];
       if (qRows.length) {
+        hasRealQuota = true;
         const sortedQ = [...qRows].sort((a, b) => String(a[0]).localeCompare(String(b[0])));
         quotas = [];
         statuses = [];
@@ -4258,58 +4243,45 @@
           quotas.push(qVal);
           statuses.push(row[2] || (qVal > 0 ? "open" : "stop"));
         }
-      } else {
-        const noticeDate = item.notice_date ? String(item.notice_date).slice(0, 10) : "";
-        const foundIdx = noticeDate ? dates.findIndex(d => String(d) >= noticeDate) : -1;
-        const changeIdx = foundIdx === -1 ? Math.max(1, dates.length - 1) : Math.max(1, foundIdx);
-        const prevCap = capDisplay === 0 ? 1000 : (capDisplay <= 100 ? capDisplay * 5 : capDisplay);
-        quotas = dates.map((_, idx) => (idx < changeIdx ? prevCap : capDisplay));
-        statuses = quotas.map(q => (q > 0 ? "open" : "stop"));
-        if (!noticeDate) statuses = dates.map(() => curStatus);
       }
 
-      const parsedScale = parseFloat(String(item.scale ?? "").replace(/[^0-9.]/g, ""));
-      const curScale = !isNaN(parsedScale) && parsedScale > 0 ? parsedScale : 10;
       const sRows = hist && Array.isArray(hist.scales) ? hist.scales.filter(r => Array.isArray(r) && r.length >= 2) : [];
-      let scales;
+      let scales = null;
+      let hasRealScale = false;
       if (sRows.length) {
         const sortedS = [...sRows].sort((a, b) => String(a[0]).localeCompare(String(b[0])));
-        scales = [];
+        const built = [];
         let si = 0;
         for (let i = 0; i < dates.length; i++) {
           const dt = String(dates[i] || "");
           while (si + 1 < sortedS.length && String(sortedS[si + 1][0]) <= dt) si++;
           const row = String(sortedS[si][0]) <= dt ? sortedS[si] : sortedS[0];
           const sv = Number(row[1]);
-          scales.push(Number.isFinite(sv) && sv > 0 ? Number(sv.toFixed(2)) : curScale);
+          built.push(Number.isFinite(sv) && sv > 0 ? Number(sv.toFixed(2)) : null);
         }
-      } else {
-        const rng = seededRand(`${item.code || "000000"}:scale`);
-        const denom = Math.max(1, dates.length - 1);
-        scales = dates.map((_, idx) => {
-          if (idx === dates.length - 1) return Number(curScale.toFixed(2));
-          const frac = idx / denom;
-          const base = curScale * (0.90 + 0.10 * frac);
-          const jitter = (rng() - 0.5) * curScale * 0.025;
-          return Number(Math.max(0.1, base + jitter).toFixed(2));
-        });
+        if (built.some(v => v !== null)) {
+          scales = built;
+          hasRealScale = true;
+        }
       }
 
-      return { quotas, statuses, scales };
+      return { quotas, statuses, scales, hasRealQuota, hasRealScale };
     }
 
     function buildFundSeries(item, sec) {
       if (Array.isArray(item.nav_history) && item.nav_history.length >= 2) {
+        const hasRealScale = Array.isArray(item.scale_history) && item.scale_history.length > 0;
+        const hasRealQuota = item.nav_history.some(p => p.max_quota !== undefined && p.max_quota !== null);
         return {
           isReal: true,
           sourceType: "real",
           dates: item.nav_history.map(p => p.date),
           navs: item.nav_history.map(p => p.value),
-          quotas: item.nav_history.map(p => p.max_quota ?? getMaxQuotaNum(item)),
-          statuses: item.nav_history.map(p => p.status || (getMaxQuotaNum(item) > 0 ? "open" : "stop")),
-          scales: Array.isArray(item.scale_history) && item.scale_history.length
-            ? item.scale_history.map(p => p.value)
-            : item.nav_history.map(() => item.scale || 0)
+          quotas: hasRealQuota ? item.nav_history.map(p => p.max_quota ?? null) : null,
+          statuses: hasRealQuota ? item.nav_history.map(p => p.status || null) : null,
+          scales: hasRealScale ? item.scale_history.map(p => p.value) : null,
+          hasRealQuota,
+          hasRealScale
         };
       }
 
@@ -4337,27 +4309,17 @@
         return { isReal: false, sourceType: "benchmark", dates, navs, ...extra };
       }
 
-      const rng = seededRand(item.code || "000000");
-      const now = new Date();
-      const dates = [];
-      for (let i = FUND_TREND_MIN_DAYS - 1; i >= 0; i--) {
-        const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
-        dates.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`);
-      }
-      const ret1y = typeof item.return_1y === "number" ? item.return_1y : 8;
-      const startVal = 1.0;
-      const endVal = Math.max(0.5, 1 + (ret1y * (FUND_TREND_MIN_DAYS / 365)) / 100);
-      let drift = 0;
-      const navs = dates.map((_, idx) => {
-        if (idx === 0) return Number(startVal.toFixed(4));
-        if (idx === dates.length - 1) return Number(endVal.toFixed(4));
-        const frac = idx / (dates.length - 1);
-        const trend = startVal + (endVal - startVal) * frac;
-        drift = drift * 0.85 + (rng() - 0.5) * 0.018;
-        return Number(Math.max(0.4, trend + drift).toFixed(4));
-      });
-      const extra = buildQuotaAndScaleArrays(dates, item, null);
-      return { isReal: false, sourceType: "estimate", dates, navs, ...extra };
+      return {
+        isReal: false,
+        sourceType: "empty",
+        dates: [],
+        navs: [],
+        quotas: null,
+        statuses: null,
+        scales: null,
+        hasRealQuota: false,
+        hasRealScale: false
+      };
     }
 
     function renderFundChartModal() {
@@ -4365,15 +4327,32 @@
       if (!item) return;
       const series = buildFundSeries(item, fcState.sec);
       const pts = series.dates.length;
-      document.getElementById("fcDataHint").textContent = series.sourceType === "real"
+      const hintEl = document.getElementById("fcDataHint");
+      const scaleCard = document.getElementById("fcScaleCard");
+
+      if (series.sourceType === "empty" || pts === 0) {
+        if (fcState.mainChart) { fcState.mainChart.destroy(); fcState.mainChart = null; }
+        if (fcState.scaleChart) { fcState.scaleChart.destroy(); fcState.scaleChart = null; }
+        hintEl.textContent = "暂无该基金历史净值与走势快照数据";
+        scaleCard.classList.add("hidden");
+        return;
+      }
+
+      const missingNotes = [];
+      if (fcState.quota && !series.hasRealQuota) missingNotes.push("暂无历史额度快照");
+      if (fcState.status && !series.hasRealQuota) missingNotes.push("暂无历史申购状态快照");
+      if (fcState.scale && !series.hasRealScale) missingNotes.push("暂无历史规模快照");
+      const missingSuffix = missingNotes.length ? `（${missingNotes.join("、")}）` : "";
+
+      hintEl.textContent = (series.sourceType === "real"
         ? `数据来源：近 ${pts} 个交易日真实净值快照`
-        : (series.sourceType === "benchmark"
-          ? `基于跟踪标的近 ${pts} 个交易日真实走势与最新公告推演（基金实测净值就绪后自动切换）`
-          : `基于近 ${pts} 日收益、规模与最新公告推演`);
+        : `数据来源：跟踪标的近 ${pts} 个交易日真实走势（基金实测净值就绪后自动切换）`) + missingSuffix;
 
       const isDark = document.documentElement.getAttribute("data-theme") === "dark";
       const gridColor = isDark ? "rgba(255,255,255,0.08)" : "rgba(15,23,42,0.07)";
       const textColor = isDark ? "#94a3b8" : "#64748b";
+      const showStatusPoints = fcState.status && series.hasRealQuota && Array.isArray(series.statuses);
+      const showQuotaLine = fcState.quota && series.hasRealQuota && Array.isArray(series.quotas);
 
       const datasets = [];
       if (fcState.nav) {
@@ -4386,15 +4365,15 @@
           tension: 0.28,
           fill: true,
           yAxisID: "y",
-          pointRadius: fcState.status ? 5 : 2.5,
-          pointBackgroundColor: fcState.status
+          pointRadius: showStatusPoints ? 5 : 2.5,
+          pointBackgroundColor: showStatusPoints
             ? series.statuses.map(s => (s === "open" ? "#16a34a" : "#dc2626"))
             : "#2563eb",
           pointBorderColor: isDark ? "#0f172a" : "#ffffff",
-          pointBorderWidth: fcState.status ? 1.5 : 0
+          pointBorderWidth: showStatusPoints ? 1.5 : 0
         });
       }
-      if (fcState.quota) {
+      if (showQuotaLine) {
         datasets.push({
           label: "最高申购额度(元)",
           data: series.quotas,
@@ -4423,7 +4402,7 @@
             tooltip: {
               callbacks: {
                 afterBody: (items) => {
-                  if (!fcState.status || !items.length) return "";
+                  if (!showStatusPoints || !items.length) return "";
                   const idx = items[0].dataIndex;
                   return `申购状态：${series.statuses[idx] === "open" ? "开放/限额申购" : "暂停申购"}`;
                 }
@@ -4439,20 +4418,20 @@
               title: { display: fcState.nav, text: "净值/市值指数", color: textColor, font: { size: 11 } }
             },
             yQuota: {
-              display: fcState.quota,
+              display: showQuotaLine,
               position: "right",
               grid: { drawOnChartArea: false },
               ticks: { color: "#d97706", font: { size: 11 } },
-              title: { display: fcState.quota, text: "最高额度(元)", color: "#d97706", font: { size: 11 } }
+              title: { display: showQuotaLine, text: "最高额度(元)", color: "#d97706", font: { size: 11 } }
             }
           }
         }
       });
 
-      const scaleCard = document.getElementById("fcScaleCard");
-      scaleCard.classList.toggle("hidden", !fcState.scale);
+      const showScaleChart = fcState.scale && series.hasRealScale && Array.isArray(series.scales);
+      scaleCard.classList.toggle("hidden", !showScaleChart);
       if (fcState.scaleChart) { fcState.scaleChart.destroy(); fcState.scaleChart = null; }
-      if (fcState.scale) {
+      if (showScaleChart) {
         requestAnimationFrame(() => {
           const canvasEl = document.getElementById("fcScaleCanvas");
           if (!canvasEl || typeof window.Chart !== "function") return;

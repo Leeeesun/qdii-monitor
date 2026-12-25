@@ -1,6 +1,8 @@
 const DEFAULT_QUOTA_TPL = "检测到 {count} 项额度变动：\n{details}";
+const DEFAULT_PREMIUM_TPL = "发现 {count} 只场内 ETF 溢价偏高：\n{details}";
 const DEFAULT_SITE_URL = "https://qdii.youranzi.de/";
 const SNAPSHOT_TTL_MS = 7 * 24 * 3600 * 1000;
+const SNAPSHOT_REFRESH_MS = 3 * 24 * 3600 * 1000;
 const DEDUP_TTL_SECONDS = 600;
 const DEFAULT_STALE_HOURS = 6;
 const BARK_RETRY_DELAYS_MS = [1000, 2000];
@@ -210,6 +212,52 @@ function renderQuotaTemplate(template, count, details) {
     .replaceAll("{details}", details);
 }
 
+function renderPremiumTemplate(template, count, details) {
+  const tpl = String(template || "").trim();
+  if (!tpl) return details;
+  return tpl
+    .replaceAll("{count}", String(count))
+    .replaceAll("{details}", details);
+}
+
+function renderMarketTemplate(template, vars) {
+  const tpl = String(template || "").trim();
+  if (!tpl) return "";
+  let out = tpl;
+  for (const [k, v] of Object.entries(vars)) {
+    out = out.replaceAll(`{${k}}`, String(v ?? "—"));
+  }
+  return out;
+}
+
+function shouldPersistUnchangedSnapshot(prevMap, currMap, nextMap, nowMs = Date.now()) {
+  if (!prevMap || typeof prevMap !== "object") return true;
+  const prevKeys = Object.keys(prevMap);
+  const nextKeys = Object.keys(nextMap);
+  if (prevKeys.length !== nextKeys.length) return true;
+  for (const code of nextKeys) {
+    if (!(code in prevMap)) return true;
+    const prev = prevMap[code];
+    if (typeof prev === "string" || !prev || typeof prev !== "object") return true;
+    if (code in currMap) {
+      const curr = currMap[code];
+      if (
+        String(prev.agency ?? "") !== String(curr.agency ?? "") ||
+        String(prev.direct ?? "") !== String(curr.direct ?? "") ||
+        (prev.agencyNum ?? null) !== (curr.agencyNum ?? null) ||
+        (prev.directNum ?? null) !== (curr.directNum ?? null)
+      ) {
+        return true;
+      }
+      const seenMs = prev.lastSeen ? Date.parse(prev.lastSeen) : NaN;
+      if (!Number.isFinite(seenMs) || nowMs - seenMs > SNAPSHOT_REFRESH_MS) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 async function sha256Hex(str) {
   const bytes = new TextEncoder().encode(str);
   const digest = await crypto.subtle.digest("SHA-256", bytes);
@@ -332,7 +380,9 @@ export async function onRequestPost({ request, env }) {
         return Response.json({ ok: true, msg: `首次初始化额度快照（共 ${Object.keys(currMap).length} 只基金），下次起监测变动${freshnessWarn}` });
       }
       if (!changes.length) {
-        await env.AUTH_KV.put("snapshot_quota", JSON.stringify(nextMap));
+        if (shouldPersistUnchangedSnapshot(prevMap, currMap, nextMap, nowMs)) {
+          await env.AUTH_KV.put("snapshot_quota", JSON.stringify(nextMap));
+        }
         return Response.json({ ok: true, msg: `本次检查无额度变化，未推送${freshnessWarn}` });
       }
 
@@ -390,7 +440,9 @@ export async function onRequestPost({ request, env }) {
       const title = hasOvernight
         ? `QDII 场内高溢价提醒 (≥${threshold}% · 夜盘修正)`
         : `QDII 场内高溢价提醒 (≥${threshold}%)`;
-      await sendBark(settings, title, alerts.slice(0, 12).join("\n"));
+      const details = alerts.slice(0, 12).join("\n");
+      const content = renderPremiumTemplate(settings.premiumTemplate, alerts.length, details);
+      await sendBark(settings, title, content);
       return Response.json({ ok: true, msg: `已推送 Bark：${alerts.length} 只高溢价 ETF` });
     }
 
@@ -423,9 +475,26 @@ export async function onRequestPost({ request, env }) {
       if (lightLabel) parts.push(`信号: ${lightLabel}`);
       if (headline) parts.push(`摘要: ${headline}`);
 
-      const summaryText = parts.length
+      const ndxChgStr = ndx?.chg_pct != null
+        ? `${ndx.chg_pct > 0 ? "+" : ""}${Number(ndx.chg_pct).toFixed(2)}%`
+        : "—";
+      const spxChgStr = spx?.chg_pct != null
+        ? `${spx.chg_pct > 0 ? "+" : ""}${Number(spx.chg_pct).toFixed(2)}%`
+        : "—";
+      const customMarketBody = renderMarketTemplate(settings.marketTemplate, {
+        ndx: ndx?.close ?? "—",
+        chg: ndxChgStr,
+        spx: spx?.close ?? "—",
+        spx_chg: spxChgStr,
+        vix: vix?.close ?? "—",
+        fg: fg?.score ?? "—",
+        light: lightLabel || "—",
+        date: m.trade_date || m.date || "今日",
+        headline: headline || "—"
+      });
+      const summaryText = customMarketBody || (parts.length
         ? parts.join(" · ")
-        : (typeof m.summary === "string" ? m.summary : (m.text || `标普/纳指数据已更新 (${m.trade_date || m.date || "今日"})`));
+        : (typeof m.summary === "string" ? m.summary : (m.text || `标普/纳指数据已更新 (${m.trade_date || m.date || "今日"})`)));
 
       const cls = await fetchClsClose();
       const clsText = cls ? "\n\n财联社：" + cls.title + (cls.excerpt ? "\n" + cls.excerpt : "") + "\n" + cls.url : "";
