@@ -11,37 +11,121 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// 财联社美股收盘稿：抓电报列表当天标题以「美股收盘」开头的稿件，取标题+原文摘句+链接。
+const MD5_K = Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0);
+const MD5_S = [
+  7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+  5,  9, 14, 20, 5,  9, 14, 20, 5,  9, 14, 20, 5,  9, 14, 20,
+  4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+  6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+];
+
+function md5(str) {
+  const bytes = new TextEncoder().encode(String(str));
+  const len = bytes.length;
+  const paddedLen = (((len + 8) >>> 6) + 1) << 6;
+  const buf = new Uint8Array(paddedLen);
+  buf.set(bytes);
+  buf[len] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(paddedLen - 8, (len << 3) >>> 0, true);
+  view.setUint32(paddedLen - 4, len >>> 29, true);
+
+  let a0 = 0x67452301;
+  let b0 = 0xefcdab89;
+  let c0 = 0x98badcfe;
+  let d0 = 0x10325476;
+
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    let A = a0, B = b0, C = c0, D = d0;
+    for (let i = 0; i < 64; i++) {
+      let f, g;
+      if (i < 16) {
+        f = (B & C) | (~B & D);
+        g = i;
+      } else if (i < 32) {
+        f = (D & B) | (~D & C);
+        g = (5 * i + 1) & 15;
+      } else if (i < 48) {
+        f = B ^ C ^ D;
+        g = (3 * i + 5) & 15;
+      } else {
+        f = C ^ (B | ~D);
+        g = (7 * i) & 15;
+      }
+      const x = (A + f + MD5_K[i] + view.getUint32(offset + (g << 2), true)) >>> 0;
+      const s = MD5_S[i];
+      A = D;
+      D = C;
+      C = B;
+      B = (B + ((x << s) | (x >>> (32 - s)))) >>> 0;
+    }
+    a0 = (a0 + A) >>> 0;
+    b0 = (b0 + B) >>> 0;
+    c0 = (c0 + C) >>> 0;
+    d0 = (d0 + D) >>> 0;
+  }
+
+  const out = new Uint8Array(16);
+  const outView = new DataView(out.buffer);
+  outView.setUint32(0, a0, true);
+  outView.setUint32(4, b0, true);
+  outView.setUint32(8, c0, true);
+  outView.setUint32(12, d0, true);
+  return Array.from(out, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// 财联社美股收盘稿：调用官方 v1 电报 API（category=hk_us），最多翻 6 页找北京时间当天标题以「美股收盘」开头的稿件。
 // 抓不到返回 null，不影响日报推送。零 token 纯抓取。
 async function fetchClsClose() {
   try {
-    const res = await fetch("https://m.cls.cn/telegraph", {
-      headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)" },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!res.ok) return null;
-    const html = await res.text();
-    const i = html.indexOf("__NEXT_DATA__");
-    if (i < 0) return null;
-    const s = html.slice(i);
-    let jsonText = s.slice(s.indexOf("{"));
-    const end = jsonText.indexOf("</script>");
-    if (end > 0) jsonText = jsonText.slice(0, end);
-    jsonText = jsonText.trim().replace(/;$/, "");
-    const data = JSON.parse(jsonText);
-    let found = null;
-    const walk = (o) => {
-      if (found || !o || typeof o !== "object") return;
-      if (typeof o.title === "string" && o.title.startsWith("美股收盘") && o.id) { found = o; return; }
-      for (const v of Object.values(o)) walk(v);
-    };
-    walk(data);
-    if (!found) return null;
     const todayBj = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
-    if (found.ctime) {
-      const d = new Date(found.ctime * 1000 + 8 * 3600 * 1000).toISOString().slice(0, 10);
-      if (d !== todayBj) return null;
+    const enc = new TextEncoder();
+    let lastTime = "";
+    let found = null;
+
+    for (let page = 0; page < 6; page++) {
+      const params = {
+        app: "CailianpressWeb",
+        category: "hk_us",
+        last_time: lastTime,
+        os: "web",
+        refresh_type: "1",
+        rn: "50",
+        sv: "8.7.9",
+      };
+      const qs = Object.keys(params).sort().map((k) => `${k}=${params[k]}`).join("&");
+      const sha1Buf = await crypto.subtle.digest("SHA-1", enc.encode(qs));
+      const sha1Hex = Array.from(new Uint8Array(sha1Buf), (b) => b.toString(16).padStart(2, "0")).join("");
+      const sign = md5(sha1Hex);
+      const res = await fetch(`https://www.cls.cn/v1/roll/get_roll_list?${qs}&sign=${sign}`, {
+        headers: { "User-Agent": "Mozilla/5.0" },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const list = data?.data?.roll_data;
+      if (!Array.isArray(list) || !list.length) break;
+
+      for (const item of list) {
+        if (!item || typeof item !== "object") continue;
+        if (typeof item.title === "string" && item.title.startsWith("美股收盘") && item.id && item.ctime) {
+          const d = new Date(item.ctime * 1000 + 8 * 3600 * 1000).toISOString().slice(0, 10);
+          if (d === todayBj) {
+            found = item;
+            break;
+          }
+        }
+      }
+      if (found) break;
+
+      const lastCtime = list[list.length - 1]?.ctime;
+      if (!lastCtime) break;
+      const lastDate = new Date(lastCtime * 1000 + 8 * 3600 * 1000).toISOString().slice(0, 10);
+      if (lastDate < todayBj) break;
+      lastTime = String(lastCtime);
     }
+
+    if (!found) return null;
     let text = String(found.brief || found.content || "").replace(/<[^>]+>/g, "").trim();
     text = text.replace("【" + found.title + "】", "").replace(/^财联社\d+月\d+日电[，,]\s*/, "").trim();
     if (text.length > 300) {
