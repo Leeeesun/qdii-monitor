@@ -337,6 +337,15 @@
     .chart-box-sm { position: relative; height: 220px; width: 100%; }
     .chart-stats { display: flex; gap: 18px; flex-wrap: wrap; font-size: 12px; color: var(--text-3); margin-top: 4px; }
     .chart-stats strong { color: var(--text); font-weight: 600; }
+    .cmp-legend { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; margin: 2px 0 8px; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+    .cmp-legend-series { display: flex; align-items: center; gap: 4px 14px; flex-wrap: wrap; min-width: 0; }
+    .cmp-legend-item { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+    .cmp-legend-swatch { width: 10px; height: 2.5px; border-radius: 99px; flex-shrink: 0; }
+    .cmp-legend-item.is-spx .cmp-legend-swatch { background: #16a34a; }
+    .cmp-legend-item.is-ndx .cmp-legend-swatch { background: #2563eb; }
+    .cmp-legend-name { color: var(--text-3); }
+    .cmp-legend-val { color: var(--text); font-weight: 600; }
+    .cmp-legend-note { color: var(--text-3); font-size: 11.5px; white-space: nowrap; margin-left: auto; }
 
     /* 基金/ETF 筛选栏与表格 */
     .toolbar-wrap { padding: 16px 20px; background: var(--surface); border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 12px; }
@@ -1340,6 +1349,13 @@
                 <button class="mini-pill" data-cmp-range="365d" type="button">365天</button>
                 <button class="mini-pill" data-cmp-range="all" type="button">全部</button>
               </div>
+            </div>
+            <div id="cmpChartLegend" class="cmp-legend">
+              <div class="cmp-legend-series">
+                <span class="cmp-legend-item is-spx"><span class="cmp-legend-swatch" aria-hidden="true"></span><span class="cmp-legend-name">标普500</span><span id="cmpLegendSpx" class="cmp-legend-val">--</span></span>
+                <span class="cmp-legend-item is-ndx"><span class="cmp-legend-swatch" aria-hidden="true"></span><span class="cmp-legend-name">纳指100</span><span id="cmpLegendNdx" class="cmp-legend-val">--</span></span>
+              </div>
+              <span id="cmpLegendNote" class="cmp-legend-note">累计涨幅%</span>
             </div>
             <div class="chart-box-sm"><canvas id="chart15d"></canvas></div>
           </section>
@@ -3602,6 +3618,77 @@
     }
 
     // ===== 动态市场图表 =====
+    /* CMP_CHART_HELPERS_START */
+    function formatCmpIndexPoint(val) {
+      if (typeof val !== "number" || !Number.isFinite(val)) return "--";
+      return val.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    function formatCmpSignedPct(val, digits = 1) {
+      if (typeof val !== "number" || !Number.isFinite(val)) return "--";
+      const normalized = Math.abs(val) < 0.05 && digits <= 1 ? 0 : val;
+      const sign = normalized > 0 ? "+" : "";
+      return `${sign}${normalized.toFixed(digits)}%`;
+    }
+
+    function formatCmpAxisTick(val, span) {
+      if (typeof val !== "number" || !Number.isFinite(val)) return "";
+      const normalized = Math.abs(val) < 0.05 ? 0 : val;
+      if (normalized === 0) return "0%";
+      const sign = normalized > 0 ? "+" : "-";
+      const abs = Math.abs(normalized);
+      if (abs >= 10000) return `${sign}${(abs / 1000).toFixed(0)}k%`;
+      if (abs >= 1000) return `${sign}${(abs / 1000).toFixed(1)}k%`;
+      if (span < 10) return `${sign}${abs.toFixed(1)}%`;
+      return `${sign}${Math.round(abs)}%`;
+    }
+
+    function buildComparePointSeries(compareSeries, summary) {
+      const dates = compareSeries && Array.isArray(compareSeries.dates) ? compareSeries.dates : [];
+      const count = dates.length;
+      const rawSpx = compareSeries && Array.isArray(compareSeries.spx) ? compareSeries.spx : [];
+      const rawNdx = compareSeries && Array.isArray(compareSeries.ndx) ? compareSeries.ndx : [];
+      const toClose = (v) => {
+        const n = v != null && v !== "" ? Number(v) : NaN;
+        return Number.isFinite(n) && n > 0 ? n : null;
+      };
+      const latestSpxClose = toClose(summary && summary.spx && summary.spx.close);
+      const latestNdxClose = toClose(summary && summary.ndx && summary.ndx.close);
+      const lastSpxPct = count ? Number(rawSpx[count - 1]) : NaN;
+      const lastNdxPct = count ? Number(rawNdx[count - 1]) : NaN;
+      const spxDenom = Number.isFinite(lastSpxPct) ? 1 + lastSpxPct / 100 : NaN;
+      const ndxDenom = Number.isFinite(lastNdxPct) ? 1 + lastNdxPct / 100 : NaN;
+      const spxBase = latestSpxClose !== null && Number.isFinite(spxDenom) && spxDenom > 0 ? latestSpxClose / spxDenom : null;
+      const ndxBase = latestNdxClose !== null && Number.isFinite(ndxDenom) && ndxDenom > 0 ? latestNdxClose / ndxDenom : null;
+
+      const points = [];
+      let minVal = 0;
+      let maxVal = 0;
+      for (let i = 0; i < count; i++) {
+        const spxPct = rawSpx[i] != null && rawSpx[i] !== "" ? Number(rawSpx[i]) : NaN;
+        const ndxPct = rawNdx[i] != null && rawNdx[i] !== "" ? Number(rawNdx[i]) : NaN;
+        const spxOk = Number.isFinite(spxPct);
+        const ndxOk = Number.isFinite(ndxPct);
+        if (spxOk) { if (spxPct < minVal) minVal = spxPct; if (spxPct > maxVal) maxVal = spxPct; }
+        if (ndxOk) { if (ndxPct < minVal) minVal = ndxPct; if (ndxPct > maxVal) maxVal = ndxPct; }
+        const spxPoint = i === count - 1
+          ? latestSpxClose
+          : (spxBase !== null && spxOk ? spxBase * (1 + spxPct / 100) : null);
+        const ndxPoint = i === count - 1
+          ? latestNdxClose
+          : (ndxBase !== null && ndxOk ? ndxBase * (1 + ndxPct / 100) : null);
+        points.push({
+          date: dates[i],
+          spxPct: spxOk ? spxPct : null,
+          ndxPct: ndxOk ? ndxPct : null,
+          spxPoint,
+          ndxPoint
+        });
+      }
+      return { points, minVal, maxVal };
+    }
+    /* CMP_CHART_HELPERS_END */
+
     function render15dChart(rangeKey) {
       if (rangeKey) state.activeCmpRange = rangeKey;
       const rk = state.activeCmpRange || "90d";
@@ -3611,26 +3698,139 @@
       const titleMap = { "15d": "近 15 日走势对比", "30d": "近 30 日走势对比", "90d": "近 90 日走势对比", "365d": "近 365 日走势对比", "all": "全部历史走势对比" };
       const tEl = document.getElementById("cmpRangeTitle");
       if (tEl) tEl.textContent = titleMap[rk] || "走势对比";
+
+      const { points, minVal, maxVal } = buildComparePointSeries(c, state.market && state.market.summary);
+      const spxLegEl = document.getElementById("cmpLegendSpx");
+      const ndxLegEl = document.getElementById("cmpLegendNdx");
+      const noteLegEl = document.getElementById("cmpLegendNote");
+      const lastIdx = points.length - 1;
+      const updateLegend = (idx, showDate) => {
+        const pt = points[idx] || points[lastIdx];
+        if (!pt) return;
+        if (spxLegEl) spxLegEl.textContent = `${formatCmpIndexPoint(pt.spxPoint)} (${formatCmpSignedPct(pt.spxPct, 1)})`;
+        if (ndxLegEl) ndxLegEl.textContent = `${formatCmpIndexPoint(pt.ndxPoint)} (${formatCmpSignedPct(pt.ndxPct, 1)})`;
+        if (noteLegEl) noteLegEl.textContent = showDate && pt.date ? String(pt.date) : "累计涨幅%";
+      };
+      updateLegend(lastIdx, false);
+
       if (typeof window.Chart !== "function") { ensureChartJs(); return; }
       const t = chartTheme();
+      const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+      const zeroLineColor = isDark ? "rgba(148, 163, 184, 0.55)" : "rgba(100, 116, 139, 0.55)";
+      const zeroLinePlugin = {
+        id: "cmpZeroLine",
+        beforeDatasetsDraw(chart) {
+          const yScale = chart.scales && chart.scales.y;
+          const area = chart.chartArea;
+          if (!yScale || !area || yScale.min > 0 || yScale.max < 0) return;
+          const y = yScale.getPixelForValue(0);
+          if (!Number.isFinite(y) || y < area.top - 1 || y > area.bottom + 1) return;
+          const { ctx } = chart;
+          ctx.save();
+          ctx.beginPath();
+          ctx.setLineDash([4, 4]);
+          ctx.lineWidth = 1.1;
+          ctx.strokeStyle = zeroLineColor;
+          ctx.moveTo(area.left, y);
+          ctx.lineTo(area.right, y);
+          ctx.stroke();
+          ctx.restore();
+        }
+      };
+
+      const canvas = document.getElementById("chart15d");
+      if (!canvas) return;
+      if (canvas._cmpLeaveHandler) canvas.removeEventListener("pointerleave", canvas._cmpLeaveHandler);
+      canvas._cmpLeaveHandler = () => updateLegend(lastIdx, false);
+      canvas.addEventListener("pointerleave", canvas._cmpLeaveHandler);
+
+      const ySpanHint = Math.max(0, maxVal - minVal);
+      const compactPts = c.dates.length > 60;
       destroyChart("c15d");
-      state.charts.c15d = new Chart(document.getElementById("chart15d").getContext("2d"), {
+      state.charts.c15d = new Chart(canvas.getContext("2d"), {
         type: "line",
         data: {
           labels: c.dates,
           datasets: [
-            { label: "纳指 100 (%)", data: c.ndx || [], borderColor: "#2563eb", borderWidth: 2.2, tension: 0.2, pointRadius: 2 },
-            { label: "标普 500 (%)", data: c.spx || [], borderColor: "#16a34a", borderWidth: 2.2, tension: 0.2, pointRadius: 2 }
+            {
+              _cmpKey: "spx",
+              label: "标普500",
+              data: points.map(p => p.spxPct),
+              borderColor: "#16a34a",
+              borderWidth: 2.2,
+              tension: 0.2,
+              pointRadius: compactPts ? 0 : 2,
+              pointHoverRadius: 4
+            },
+            {
+              _cmpKey: "ndx",
+              label: "纳指100",
+              data: points.map(p => p.ndxPct),
+              borderColor: "#2563eb",
+              borderWidth: 2.2,
+              tension: 0.2,
+              pointRadius: compactPts ? 0 : 2,
+              pointHoverRadius: 4
+            }
           ]
         },
         options: {
-          responsive: true, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
-          plugins: { legend: { labels: { color: t.text, boxWidth: 10, font: { size: 11 } } } },
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: "index", intersect: false },
+          onHover: (_evt, elements) => {
+            if (elements && elements.length > 0) updateLegend(elements[0].index, true);
+            else updateLegend(lastIdx, false);
+          },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              callbacks: {
+                title: (items) => {
+                  const idx = items && items.length ? items[0].dataIndex : -1;
+                  return idx >= 0 && points[idx] ? String(points[idx].date) : "";
+                },
+                label: (ctx) => {
+                  const pt = points[ctx.dataIndex];
+                  if (!pt) return "";
+                  const isSpx = ctx.dataset && ctx.dataset._cmpKey === "spx";
+                  const name = isSpx ? "标普500" : "纳指100";
+                  const val = isSpx ? pt.spxPoint : pt.ndxPoint;
+                  const pct = isSpx ? pt.spxPct : pt.ndxPct;
+                  return `${name} ${formatCmpIndexPoint(val)} (${formatCmpSignedPct(pct, 1)})`;
+                }
+              }
+            }
+          },
           scales: {
-            x: { grid: { display: false }, ticks: { color: t.text, font: { size: 11 } } },
-            y: { grid: { color: t.grid }, ticks: { color: t.text, font: { size: 11 }, callback: v => v + "%" } }
+            x: {
+              border: { display: false },
+              grid: { display: false },
+              ticks: { color: t.text, maxTicksLimit: 7, font: { size: 11 } }
+            },
+            y: {
+              min: minVal >= 0 ? 0 : undefined,
+              suggestedMin: minVal < 0 ? undefined : 0,
+              suggestedMax: maxVal <= 0 ? 1 : undefined,
+              grace: minVal < 0 ? "8%" : "6%",
+              border: { display: false },
+              grid: {
+                color: (ctx) => (ctx.tick && Math.abs(ctx.tick.value) < 1e-6 ? "transparent" : t.grid)
+              },
+              ticks: {
+                color: t.text,
+                font: { size: 11 },
+                callback: function (v) {
+                  const scaleSpan = this && Number.isFinite(this.max - this.min) && (this.max - this.min) > 0
+                    ? (this.max - this.min)
+                    : ySpanHint;
+                  return formatCmpAxisTick(Number(v), scaleSpan);
+                }
+              }
+            }
           }
-        }
+        },
+        plugins: [zeroLinePlugin]
       });
     }
 
