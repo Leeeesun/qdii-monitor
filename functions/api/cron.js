@@ -11,131 +11,123 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-const MD5_K = Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0);
-const MD5_S = [
-  7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
-  5,  9, 14, 20, 5,  9, 14, 20, 5,  9, 14, 20, 5,  9, 14, 20,
-  4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
-  6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
-];
+const NEWS_UA = "Mozilla/5.0";
 
-function md5(str) {
-  const bytes = new TextEncoder().encode(String(str));
-  const len = bytes.length;
-  const paddedLen = (((len + 8) >>> 6) + 1) << 6;
-  const buf = new Uint8Array(paddedLen);
-  buf.set(bytes);
-  buf[len] = 0x80;
-  const view = new DataView(buf.buffer);
-  view.setUint32(paddedLen - 8, (len << 3) >>> 0, true);
-  view.setUint32(paddedLen - 4, len >>> 29, true);
-
-  let a0 = 0x67452301;
-  let b0 = 0xefcdab89;
-  let c0 = 0x98badcfe;
-  let d0 = 0x10325476;
-
-  for (let offset = 0; offset < paddedLen; offset += 64) {
-    let A = a0, B = b0, C = c0, D = d0;
-    for (let i = 0; i < 64; i++) {
-      let f, g;
-      if (i < 16) {
-        f = (B & C) | (~B & D);
-        g = i;
-      } else if (i < 32) {
-        f = (D & B) | (~D & C);
-        g = (5 * i + 1) & 15;
-      } else if (i < 48) {
-        f = B ^ C ^ D;
-        g = (3 * i + 5) & 15;
-      } else {
-        f = C ^ (B | ~D);
-        g = (7 * i) & 15;
-      }
-      const x = (A + f + MD5_K[i] + view.getUint32(offset + (g << 2), true)) >>> 0;
-      const s = MD5_S[i];
-      A = D;
-      D = C;
-      C = B;
-      B = (B + ((x << s) | (x >>> (32 - s)))) >>> 0;
-    }
-    a0 = (a0 + A) >>> 0;
-    b0 = (b0 + B) >>> 0;
-    c0 = (c0 + C) >>> 0;
-    d0 = (d0 + D) >>> 0;
+function trimCloseExcerpt(raw, maxLen = 300) {
+  let text = String(raw || "")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (text.length > maxLen) {
+    const cut = text.slice(0, maxLen);
+    text = cut.includes("。") ? cut.slice(0, cut.lastIndexOf("。") + 1) : cut + "…";
   }
-
-  const out = new Uint8Array(16);
-  const outView = new DataView(out.buffer);
-  outView.setUint32(0, a0, true);
-  outView.setUint32(4, b0, true);
-  outView.setUint32(8, c0, true);
-  outView.setUint32(12, d0, true);
-  return Array.from(out, (b) => b.toString(16).padStart(2, "0")).join("");
+  return text;
 }
 
-// 财联社美股收盘稿：调用官方 v1 电报 API（category=hk_us），最多翻 6 页找北京时间当天标题以「美股收盘」开头的稿件。
-// 抓不到返回 null，不影响日报推送。零 token 纯抓取。
-async function fetchClsClose() {
+// 主源：新浪财经·环球市场播报（美股滚动 API lid=2518），纯脚本零 token
+async function fetchSinaClose(todayBj) {
   try {
-    const todayBj = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
-    const enc = new TextEncoder();
-    let lastTime = "";
-    let found = null;
+    const res = await fetch(
+      "https://feed.mix.sina.com.cn/api/roll/get?pageid=153&lid=2518&k=&num=50&page=1",
+      { headers: { "User-Agent": NEWS_UA }, signal: AbortSignal.timeout(8000) }
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    const list = data?.result?.data;
+    if (!Array.isArray(list)) return null;
 
-    for (let page = 0; page < 6; page++) {
-      const params = {
-        app: "CailianpressWeb",
-        category: "hk_us",
-        last_time: lastTime,
-        os: "web",
-        refresh_type: "1",
-        rn: "50",
-        sv: "8.7.9",
-      };
-      const qs = Object.keys(params).sort().map((k) => `${k}=${params[k]}`).join("&");
-      const sha1Buf = await crypto.subtle.digest("SHA-1", enc.encode(qs));
-      const sha1Hex = Array.from(new Uint8Array(sha1Buf), (b) => b.toString(16).padStart(2, "0")).join("");
-      const sign = md5(sha1Hex);
-      const res = await fetch(`https://www.cls.cn/v1/roll/get_roll_list?${qs}&sign=${sign}`, {
-        headers: { "User-Agent": "Mozilla/5.0" },
+    const found = list.find((it) => {
+      if (!it?.title || !it?.ctime || !it?.url) return false;
+      const ctime = Number(it.ctime);
+      if (!Number.isFinite(ctime)) return false;
+      const d = new Date(ctime * 1000 + 8 * 3600 * 1000).toISOString().slice(0, 10);
+      return d === todayBj && /^\d+月\d+日收盘[：:]/.test(it.title);
+    });
+    if (!found) return null;
+
+    let excerpt = found.intro || "";
+    try {
+      const artRes = await fetch(found.url, {
+        headers: { "User-Agent": NEWS_UA },
         signal: AbortSignal.timeout(8000),
       });
-      if (!res.ok) return null;
-      const data = await res.json();
-      const list = data?.data?.roll_data;
-      if (!Array.isArray(list) || !list.length) break;
-
-      for (const item of list) {
-        if (!item || typeof item !== "object") continue;
-        if (typeof item.title === "string" && item.title.startsWith("美股收盘") && item.id && item.ctime) {
-          const d = new Date(item.ctime * 1000 + 8 * 3600 * 1000).toISOString().slice(0, 10);
-          if (d === todayBj) {
-            found = item;
-            break;
-          }
+      if (artRes.ok) {
+        const html = await artRes.text();
+        const m = html.match(/id=["']artibody["'][^>]*>([\s\S]*?)<div class=["'](?:article-editor|appendQr|hqimg)/i);
+        if (m) {
+          const paras = [...m[1].matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi)]
+            .map((x) => x[1].replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim())
+            .filter((x) => x && !/^(【相关阅读】|专题：|责任编辑|海量资讯)/.test(x));
+          if (paras.length) excerpt = paras.join("");
         }
       }
-      if (found) break;
+    } catch {}
 
-      const lastCtime = list[list.length - 1]?.ctime;
-      if (!lastCtime) break;
-      const lastDate = new Date(lastCtime * 1000 + 8 * 3600 * 1000).toISOString().slice(0, 10);
-      if (lastDate < todayBj) break;
-      lastTime = String(lastCtime);
-    }
-
-    if (!found) return null;
-    let text = String(found.brief || found.content || "").replace(/<[^>]+>/g, "").trim();
-    text = text.replace("【" + found.title + "】", "").replace(/^财联社\d+月\d+日电[，,]\s*/, "").trim();
-    if (text.length > 300) {
-      const cut = text.slice(0, 300);
-      text = cut.includes("。") ? cut.slice(0, cut.lastIndexOf("。") + 1) : cut + "…";
-    }
-    return { title: found.title, excerpt: text, url: "https://m.cls.cn/detail/" + found.id };
+    return {
+      source: "新浪美股",
+      title: found.title,
+      excerpt: trimCloseExcerpt(excerpt),
+      url: found.wapurl || found.url,
+    };
   } catch {
     return null;
   }
+}
+
+// 备源：东方财富·全球频道（column=351，覆盖「全球市场」与转载「美股收盘」）
+async function fetchEastmoneyClose(todayBj) {
+  try {
+    const res = await fetch(
+      "https://np-listapi.eastmoney.com/comm/web/getNewsByColumns?client=web&biz=web_news_col&column=351&order=1&needInteractData=0&page_index=1&page_size=50&req_trace=1",
+      { headers: { "User-Agent": NEWS_UA }, signal: AbortSignal.timeout(8000) }
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    const list = data?.data?.list;
+    if (!Array.isArray(list)) return null;
+
+    const isToday = (it) => typeof it?.showTime === "string" && it.showTime.slice(0, 10) === todayBj;
+    const found =
+      list.find((it) => isToday(it) && /^全球市场[：:]/.test(it.title || "") && (it.title || "").includes("美股")) ||
+      list.find((it) => isToday(it) && /^美股收盘[：:]/.test(it.title || ""));
+    if (!found || !found.url) return null;
+
+    let excerpt = String(found.summary || "").replace(/^【全球市场】\s*/, "");
+    try {
+      const artRes = await fetch(found.url, {
+        headers: { "User-Agent": NEWS_UA },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (artRes.ok) {
+        const html = await artRes.text();
+        const idx = html.indexOf('id="ContentBody"');
+        if (idx >= 0) {
+          const slice = html.slice(idx, idx + 8000);
+          const paras = [...slice.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi)]
+            .map((x) => x[1].replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim())
+            .filter((x) => x && !/^(（文章来源|责任编辑|全新妙想|点击查看|【全球市场】|东财图解)/.test(x));
+          if (paras.length) excerpt = paras.join("");
+        }
+      }
+    } catch {}
+
+    return {
+      source: "东方财富",
+      title: found.title,
+      excerpt: trimCloseExcerpt(excerpt),
+      url: found.url,
+    };
+  } catch {
+    return null;
+  }
+}
+
+// 美股收盘稿统一入口：新浪美股主源 + 东方财富备源，抓不到静默返回 null
+async function fetchMarketClose() {
+  const todayBj = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  return (await fetchSinaClose(todayBj)) || (await fetchEastmoneyClose(todayBj));
 }
 
 function resolveBarkEndpoint(settings) {
@@ -580,9 +572,11 @@ export async function onRequestPost({ request, env }) {
         ? parts.join(" · ")
         : (typeof m.summary === "string" ? m.summary : (m.text || `标普/纳指数据已更新 (${m.trade_date || m.date || "今日"})`)));
 
-      const cls = await fetchClsClose();
-      const clsText = cls ? "\n\n财联社：" + cls.title + (cls.excerpt ? "\n" + cls.excerpt : "") + "\n" + cls.url : "";
-      await sendBark(settings, "美股大盘与情绪日报", (String(summaryText).slice(0, 450) + clsText).slice(0, 1200));
+      const closeNews = await fetchMarketClose();
+      const newsText = closeNews
+        ? `\n\n${closeNews.source}：${closeNews.title}${closeNews.excerpt ? "\n" + closeNews.excerpt : ""}\n${closeNews.url}`
+        : "";
+      await sendBark(settings, "美股大盘与情绪日报", (String(summaryText).slice(0, 450) + newsText).slice(0, 1200));
       return Response.json({ ok: true, msg: "已推送 Bark：美股收盘日报" });
     }
 

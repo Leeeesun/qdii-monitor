@@ -59,7 +59,9 @@ test("cron: premiumTemplate and marketTemplate are rendered when configured", as
   const barkCalls = [];
   const origFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
-    if (String(url).includes("m.cls.cn")) return new Response("nope", { status: 404 });
+    if (String(url).includes("sina.com.cn") || String(url).includes("eastmoney.com")) {
+      return new Response("nope", { status: 404 });
+    }
     barkCalls.push({ url, body: JSON.parse(init.body) });
     return new Response("ok", { status: 200 });
   };
@@ -118,6 +120,128 @@ test("cron: premiumTemplate and marketTemplate are rendered when configured", as
     });
     assert.equal(r2.status, 200);
     assert.equal(barkCalls[1].body.body, "自定义大盘 NDX=21500(+1.25%) VIX=14.2 FG=62 LIGHT=偏乐观");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("cron: market close uses Sina primary, falls back to Eastmoney, and omits silently on failure", async () => {
+  const origFetch = globalThis.fetch;
+  const todayBj = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  const todayTs = Math.floor(Date.now() / 1000);
+  const makeMarketEnv = () => ({
+    INTERNAL_SECRET: "sec",
+    AUTH_KV: makeMemoryKV({
+      push_settings: JSON.stringify({
+        barkUrl: "https://api.day.app/testkey",
+        marketEnabled: true,
+        marketTemplate: "大盘摘要"
+      })
+    }),
+    ASSETS: {
+      async fetch() {
+        return new Response(JSON.stringify({
+          trade_date: todayBj,
+          summary: { ndx: { close: 21500, chg_pct: -0.5 } }
+        }), { status: 200 });
+      }
+    }
+  });
+  const callMarket = (env) => cronPost({
+    request: new Request("https://qdii.youranzi.de/api/cron", {
+      method: "POST",
+      headers: { Authorization: "Bearer sec", "Content-Type": "application/json" },
+      body: JSON.stringify({ taskId: "qdii-push-market" })
+    }),
+    env
+  });
+
+  try {
+    // 1. Sina primary hit
+    let barkBodies = [];
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      if (u.includes("feed.mix.sina.com.cn")) {
+        return new Response(JSON.stringify({
+          result: {
+            data: [{
+              title: "12月30日收盘：美股三大指数收跌",
+              ctime: String(todayTs),
+              url: "https://finance.sina.com.cn/stock/usstock/c/test.shtml",
+              wapurl: "https://finance.sina.cn/usstock/mggd/test.d.html",
+              intro: "fallback intro"
+            }]
+          }
+        }), { status: 200 });
+      }
+      if (u.includes("finance.sina.com.cn/stock/usstock")) {
+        return new Response(
+          '<div id="artibody"><p>美股周二收跌，科技股领跌。</p><p>专题：聚焦美股</p><div class="article-editor"></div></div>',
+          { status: 200 }
+        );
+      }
+      if (u.includes("api.day.app")) {
+        barkBodies.push(JSON.parse(init.body).body);
+        return new Response("ok", { status: 200 });
+      }
+      return new Response("unexpected", { status: 500 });
+    };
+    const r1 = await callMarket(makeMarketEnv());
+    assert.equal(r1.status, 200);
+    assert.equal(
+      barkBodies[0],
+      "大盘摘要\n\n新浪美股：12月30日收盘：美股三大指数收跌\n美股周二收跌，科技股领跌。\nhttps://finance.sina.cn/usstock/mggd/test.d.html"
+    );
+
+    // 2. Sina fails -> Eastmoney fallback hit
+    barkBodies = [];
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      if (u.includes("feed.mix.sina.com.cn")) return new Response("err", { status: 502 });
+      if (u.includes("np-listapi.eastmoney.com")) {
+        return new Response(JSON.stringify({
+          data: {
+            list: [{
+              title: "全球市场：美股三大指数收跌 科技股走低",
+              showTime: `${todayBj} 06:15:21`,
+              url: "https://finance.eastmoney.com/a/test.html",
+              summary: "【全球市场】摘要兜底"
+            }]
+          }
+        }), { status: 200 });
+      }
+      if (u.includes("finance.eastmoney.com/a/test.html")) {
+        return new Response(
+          '<div id="ContentBody"><p>美股市场：三大指数全线收跌。</p><p>（文章来源：东方财富研究中心）</p></div>',
+          { status: 200 }
+        );
+      }
+      if (u.includes("api.day.app")) {
+        barkBodies.push(JSON.parse(init.body).body);
+        return new Response("ok", { status: 200 });
+      }
+      return new Response("unexpected", { status: 500 });
+    };
+    const r2 = await callMarket(makeMarketEnv());
+    assert.equal(r2.status, 200);
+    assert.equal(
+      barkBodies[0],
+      "大盘摘要\n\n东方财富：全球市场：美股三大指数收跌 科技股走低\n美股市场：三大指数全线收跌。\nhttps://finance.eastmoney.com/a/test.html"
+    );
+
+    // 3. Both fail -> silent omit
+    barkBodies = [];
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      if (u.includes("api.day.app")) {
+        barkBodies.push(JSON.parse(init.body).body);
+        return new Response("ok", { status: 200 });
+      }
+      throw new Error("network down");
+    };
+    const r3 = await callMarket(makeMarketEnv());
+    assert.equal(r3.status, 200);
+    assert.equal(barkBodies[0], "大盘摘要");
   } finally {
     globalThis.fetch = origFetch;
   }
