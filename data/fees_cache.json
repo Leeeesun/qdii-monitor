@@ -3288,5 +3288,25 @@
       "holiday_resume_date": "",
       "holiday_no_further_notice": false
     }
+  },
+  "033391": {
+    "mgmt_fee": 0.0,
+    "custody_fee": 0.0,
+    "mgmt_custody_fee": 0.0,
+    "service_fee": 0.0,
+    "purchase_fee_orig": 0.0,
+    "purchase_fee": 0.0,
+    "scale": null,
+    "cached_at": "2026-12-30"
+  },
+  "033396": {
+    "mgmt_fee": 0.0,
+    "custody_fee": 0.0,
+    "mgmt_custody_fee": 0.0,
+    "service_fee": 0.0,
+    "purchase_fee_orig": 0.0,
+    "purchase_fee": 0.0,
+    "scale": null,
+    "cached_at": "2026-12-30"
   }
 }
