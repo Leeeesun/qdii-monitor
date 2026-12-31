@@ -165,7 +165,7 @@ test("cron: market close uses Sina primary, falls back to Eastmoney, and omits s
         return new Response(JSON.stringify({
           result: {
             data: [{
-              title: "12月30日收盘：美股三大指数收跌",
+              title: "12月31日美股收盘：美股三连跌",
               ctime: String(todayTs),
               url: "https://finance.sina.com.cn/stock/usstock/c/test.shtml",
               wapurl: "https://finance.sina.cn/usstock/mggd/test.d.html",
@@ -190,7 +190,7 @@ test("cron: market close uses Sina primary, falls back to Eastmoney, and omits s
     assert.equal(r1.status, 200);
     assert.equal(
       barkBodies[0],
-      "大盘摘要\n\n新浪美股：12月30日收盘：美股三大指数收跌\n美股周二收跌，科技股领跌。\nhttps://finance.sina.cn/usstock/mggd/test.d.html"
+      "大盘摘要\n\n新浪美股：12月31日美股收盘：美股三连跌\n美股周二收跌，科技股领跌。\nhttps://finance.sina.cn/usstock/mggd/test.d.html"
     );
 
     // 2. Sina fails -> Eastmoney fallback hit

@@ -43,7 +43,7 @@ async function fetchSinaClose(todayBj) {
       const ctime = Number(it.ctime);
       if (!Number.isFinite(ctime)) return false;
       const d = new Date(ctime * 1000 + 8 * 3600 * 1000).toISOString().slice(0, 10);
-      return d === todayBj && /^\d+月\d+日收盘[：:]/.test(it.title);
+      return d === todayBj && /^\d+月\d+日(美股)?收盘[：:]/.test(it.title);
     });
     if (!found) return null;
 
