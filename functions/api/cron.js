@@ -29,22 +29,24 @@ function trimCloseExcerpt(raw, maxLen = 300) {
 // 主源：新浪财经·环球市场播报（美股滚动 API lid=2518），纯脚本零 token
 async function fetchSinaClose(todayBj) {
   try {
-    const res = await fetch(
-      "https://feed.mix.sina.com.cn/api/roll/get?pageid=153&lid=2518&k=&num=50&page=1",
-      { headers: { "User-Agent": NEWS_UA }, signal: AbortSignal.timeout(8000) }
-    );
-    if (!res.ok) return null;
-    const data = await res.json();
-    const list = data?.result?.data;
-    if (!Array.isArray(list)) return null;
-
-    const found = list.find((it) => {
+    let found = null;
+    for (let page = 1; page <= 3 && !found; page++) {
+      const res = await fetch(
+        `https://feed.mix.sina.com.cn/api/roll/get?pageid=153&lid=2518&k=&num=50&page=${page}`,
+        { headers: { "User-Agent": NEWS_UA }, signal: AbortSignal.timeout(8000) }
+      );
+      if (!res.ok) break;
+      const data = await res.json();
+      const list = data?.result?.data;
+      if (!Array.isArray(list) || !list.length) break;
+      found = list.find((it) => {
       if (!it?.title || !it?.ctime || !it?.url) return false;
       const ctime = Number(it.ctime);
       if (!Number.isFinite(ctime)) return false;
       const d = new Date(ctime * 1000 + 8 * 3600 * 1000).toISOString().slice(0, 10);
-      return d === todayBj && /^\d+月\d+日(美股)?收盘[：:]/.test(it.title);
-    });
+        return d === todayBj && /^\d+月\d+日(美股)?收盘[：:]/.test(it.title);
+      });
+    }
     if (!found) return null;
 
     let excerpt = found.intro || "";
@@ -79,19 +81,21 @@ async function fetchSinaClose(todayBj) {
 // 备源：东方财富·全球频道（column=351，覆盖「全球市场」与转载「美股收盘」）
 async function fetchEastmoneyClose(todayBj) {
   try {
-    const res = await fetch(
-      "https://np-listapi.eastmoney.com/comm/web/getNewsByColumns?client=web&biz=web_news_col&column=351&order=1&needInteractData=0&page_index=1&page_size=50&req_trace=1",
-      { headers: { "User-Agent": NEWS_UA }, signal: AbortSignal.timeout(8000) }
-    );
-    if (!res.ok) return null;
-    const data = await res.json();
-    const list = data?.data?.list;
-    if (!Array.isArray(list)) return null;
-
     const isToday = (it) => typeof it?.showTime === "string" && it.showTime.slice(0, 10) === todayBj;
-    const found =
-      list.find((it) => isToday(it) && /^全球市场[：:]/.test(it.title || "") && (it.title || "").includes("美股")) ||
-      list.find((it) => isToday(it) && /^美股收盘[：:]/.test(it.title || ""));
+    let found = null;
+    for (let page = 1; page <= 3 && !found; page++) {
+      const res = await fetch(
+        `https://np-listapi.eastmoney.com/comm/web/getNewsByColumns?client=web&biz=web_news_col&column=351&order=1&needInteractData=0&page_index=${page}&page_size=50&req_trace=1`,
+        { headers: { "User-Agent": NEWS_UA }, signal: AbortSignal.timeout(8000) }
+      );
+      if (!res.ok) break;
+      const data = await res.json();
+      const list = data?.data?.list;
+      if (!Array.isArray(list) || !list.length) break;
+      found =
+        list.find((it) => isToday(it) && /^全球市场[：:]/.test(it.title || "") && (it.title || "").includes("美股")) ||
+        list.find((it) => isToday(it) && /^美股收盘[：:]/.test(it.title || ""));
+    }
     if (!found || !found.url) return null;
 
     let excerpt = String(found.summary || "").replace(/^【全球市场】\s*/, "");
