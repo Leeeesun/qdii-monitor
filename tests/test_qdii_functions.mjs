@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { onRequestPost as cronPost } from "../functions/api/cron.js";
+import { onRequestGet as marketCloseGet } from "../functions/api/market-close.js";
 import { onRequestPost as authPost } from "../functions/api/auth.js";
 import { onRequestPost as settingsPost } from "../functions/api/settings.js";
 
@@ -336,5 +337,81 @@ test("settings: aborts sync with 502 if fetchHubTasks fails instead of overwriti
     assert.deepEqual(calledMethods, ["GET"], "Must NOT call PUT upsertHubTask when hub fetch fails");
   } finally {
     globalThis.fetch = origFetch;
+  }
+});
+
+test("market-close: serves Sina/Eastmoney close news with edge cache, and returns no-store null on failure", async () => {
+  const origFetch = globalThis.fetch;
+  const origCaches = globalThis.caches;
+  const cacheStore = new Map();
+  globalThis.caches = {
+    default: {
+      async match(req) {
+        const hit = cacheStore.get(typeof req === "string" ? req : req.url);
+        return hit ? hit.clone() : undefined;
+      },
+      async put(req, res) {
+        cacheStore.set(typeof req === "string" ? req : req.url, res.clone());
+      }
+    }
+  };
+
+  try {
+    const todayTs = Math.floor(Date.now() / 1000);
+    let upstreamCalls = 0;
+
+    // 1. Both upstream fail -> 200 { ok: true, item: null }, no-store, does NOT populate cache
+    globalThis.fetch = async () => {
+      upstreamCalls += 1;
+      return new Response("err", { status: 503 });
+    };
+    const rFail = await marketCloseGet({});
+    assert.equal(rFail.status, 200);
+    assert.match(rFail.headers.get("Cache-Control") || "", /no-store/);
+    const bFail = await rFail.json();
+    assert.equal(bFail.ok, true);
+    assert.equal(bFail.item, null);
+    assert.equal(cacheStore.size, 0, "Empty result must not be cached");
+
+    // 2. Sina hit -> 200 with item + cacheable header; second request hits edge cache with 0 upstream fetches
+    upstreamCalls = 0;
+    globalThis.fetch = async (url) => {
+      upstreamCalls += 1;
+      const u = String(url);
+      if (u.includes("feed.mix.sina.com.cn")) {
+        return new Response(JSON.stringify({
+          result: {
+            data: [{
+              title: "12月31日美股收盘：三大股指集体收跌",
+              ctime: String(todayTs),
+              url: "https://finance.sina.com.cn/stock/usstock/c/close.shtml",
+              wapurl: "https://finance.sina.cn/usstock/mggd/close.d.html",
+              intro: "美股周三收跌。"
+            }]
+          }
+        }), { status: 200 });
+      }
+      return new Response('<div id="artibody"><p>美股周三小幅收跌，芯片股走弱。</p><div class="article-editor"></div></div>', { status: 200 });
+    };
+    const rHit = await marketCloseGet({});
+    assert.equal(rHit.status, 200);
+    assert.match(rHit.headers.get("Cache-Control") || "", /s-maxage=600/);
+    const bHit = await rHit.json();
+    assert.equal(bHit.ok, true);
+    assert.equal(bHit.item.source, "新浪美股");
+    assert.equal(bHit.item.title, "12月31日美股收盘：三大股指集体收跌");
+    assert.equal(bHit.item.excerpt, "美股周三小幅收跌，芯片股走弱。");
+    assert.equal(bHit.item.url, "https://finance.sina.cn/usstock/mggd/close.d.html");
+    const callsAfterHit = upstreamCalls;
+    assert.ok(callsAfterHit >= 1);
+
+    const rCached = await marketCloseGet({});
+    assert.equal(rCached.status, 200);
+    const bCached = await rCached.json();
+    assert.equal(bCached.item.title, bHit.item.title);
+    assert.equal(upstreamCalls, callsAfterHit, "Cached response must not hit upstream again");
+  } finally {
+    globalThis.fetch = origFetch;
+    globalThis.caches = origCaches;
   }
 });

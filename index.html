@@ -249,6 +249,11 @@
     .recap-headline { font-size: 15.5px; font-weight: 600; margin-bottom: 10px; }
     .recap-body p { font-size: 13.5px; color: var(--text-2); line-height: 1.72; margin-bottom: 9px; }
     .recap-body p:last-child { margin-bottom: 0; }
+    .recap-news-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+    .recap-news-source { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 600; line-height: 1.45; }
+    .recap-news-actions { margin-top: 12px; }
+    .recap-news-link { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 500; color: var(--accent); text-decoration: none; }
+    .recap-news-link:hover { text-decoration: underline; }
     .mag7-grid { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
     .mag7-chip { font-size: 12px; padding: 4px 10px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--border); font-variant-numeric: tabular-nums; }
 
@@ -1367,6 +1372,16 @@
             <div class="card-head">
               <div class="card-title">收盘解读</div>
               <span id="recapSource" class="card-sub">--</span>
+            </div>
+            <div id="recapNewsSection" class="recap-section hidden">
+              <div class="recap-news-meta">
+                <span id="recapNewsSource" class="recap-news-source"></span>
+              </div>
+              <div id="recapNewsHeadline" class="recap-headline"></div>
+              <div id="recapNewsBody" class="recap-body"></div>
+              <div class="recap-news-actions">
+                <a id="recapNewsLink" class="recap-news-link" href="#" target="_blank" rel="noopener noreferrer">阅读原文 ↗</a>
+              </div>
             </div>
             <div id="recapSpxSection" class="recap-section">
               <div class="recap-sec-label">标普 500</div>
@@ -3244,6 +3259,7 @@
       // 仅作预取提示（不绕过服务端鉴权）：与 /api/auth 并行预拉静态数据，消除串行等待
       if (hasLikelyValidToken(token)) {
         state.prefetchedMarket = fetchJsonWithRetry("./data/market.json", { cache: "no-cache" }, { retries: 2, timeoutMs: 12000 }).catch(() => null);
+        state.prefetchedMarketClose = fetchJsonWithRetry("./api/market-close", { cache: "no-cache" }, { retries: 0, timeoutMs: 5000 }).catch(() => null);
         state.prefetchedFunds = fetchJsonWithRetry("./data/funds.json", { cache: "no-cache" }, { retries: 2, timeoutMs: 12000 }).catch(() => null);
       }
       let lastNetworkErr = false;
@@ -5481,9 +5497,56 @@
       };
     }
 
+    function normalizeCloseNews(raw) {
+      const item = raw && typeof raw === "object" && "item" in raw ? raw.item : raw;
+      if (!item || typeof item !== "object") return null;
+      const title = typeof item.title === "string" ? item.title.trim() : "";
+      const url = typeof item.url === "string" ? item.url.trim() : "";
+      if (!title || !/^https?:\/\//i.test(url)) return null;
+      return {
+        source: typeof item.source === "string" && item.source.trim() ? item.source.trim() : "美股收盘",
+        title,
+        excerpt: typeof item.excerpt === "string" ? item.excerpt.trim() : "",
+        url
+      };
+    }
+
+    function applyMarketRecapView(closeNews, fallbackSourceLabel) {
+      const newsSec = document.getElementById("recapNewsSection");
+      const spxSec = document.getElementById("recapSpxSection");
+      const ndxSec = document.getElementById("recapNdxSection");
+      const sourceEl = document.getElementById("recapSource");
+      if (closeNews && newsSec && spxSec && ndxSec) {
+        sourceEl.textContent = closeNews.source;
+        document.getElementById("recapNewsSource").textContent = closeNews.source;
+        document.getElementById("recapNewsHeadline").textContent = closeNews.title;
+        const bodyEl = document.getElementById("recapNewsBody");
+        bodyEl.textContent = "";
+        if (closeNews.excerpt) {
+          const p = document.createElement("p");
+          p.textContent = closeNews.excerpt;
+          bodyEl.appendChild(p);
+        }
+        const linkEl = document.getElementById("recapNewsLink");
+        linkEl.href = closeNews.url;
+        newsSec.classList.remove("hidden");
+        spxSec.classList.add("hidden");
+        ndxSec.classList.add("hidden");
+      } else {
+        if (newsSec) newsSec.classList.add("hidden");
+        if (spxSec) spxSec.classList.remove("hidden");
+        if (ndxSec) ndxSec.classList.remove("hidden");
+        sourceEl.textContent = fallbackSourceLabel;
+      }
+    }
+
     async function initMarket() {
       const mDateEl = document.getElementById("marketDate");
       try {
+        const closeNewsPromise = state.prefetchedMarketClose
+          ? state.prefetchedMarketClose
+          : fetchJsonWithRetry("./api/market-close", { cache: "no-cache" }, { retries: 0, timeoutMs: 5000 }).catch(() => null);
+        state.prefetchedMarketClose = null;
         let m = state.prefetchedMarket ? await state.prefetchedMarket : null;
         state.prefetchedMarket = null;
         if (!m) {
@@ -5500,8 +5563,9 @@
           : buildSpxCommentaryFallback(m);
         const mag7 = Array.isArray(m.mag7) ? m.mag7 : [];
         const trade_date = m.trade_date || "--";
+        const fallbackSourceLabel = (commentary.source === "ai" || spxCommentary.source === "ai") ? "AI 复盘" : "自动复盘";
         mDateEl.textContent = `美股交易日：${trade_date}`;
-        document.getElementById("recapSource").textContent = (commentary.source === "ai" || spxCommentary.source === "ai") ? "AI 复盘" : "自动复盘";
+        document.getElementById("recapSource").textContent = fallbackSourceLabel;
 
         // 4大仪表盘
         const vix = summary.vix || {};
@@ -5565,11 +5629,16 @@
         document.getElementById("spx1m").innerHTML = fmtSigned(spx.ret_1m);
         document.getElementById("spx15d").innerHTML = fmtSigned(spx.ret_15d);
 
-        // 复盘与红绿灯（先标普、后纳指）
+        // 复盘与红绿灯（先准备自动复盘兜底，有收盘稿则优先展示收盘稿）
         document.getElementById("recapSpxHeadline").textContent = spxCommentary.headline || "";
         document.getElementById("recapSpxBody").innerHTML = (Array.isArray(spxCommentary.paragraphs) ? spxCommentary.paragraphs : []).map(p => `<p>${p}</p>`).join("");
         document.getElementById("recapHeadline").textContent = commentary.headline || "";
         document.getElementById("recapBody").innerHTML = (Array.isArray(commentary.paragraphs) ? commentary.paragraphs : []).map(p => `<p>${p}</p>`).join("");
+        applyMarketRecapView(null, fallbackSourceLabel);
+        closeNewsPromise.then((closeRes) => {
+          if (state.market !== m) return;
+          applyMarketRecapView(normalizeCloseNews(closeRes), fallbackSourceLabel);
+        }).catch(() => {});
         document.getElementById("mag7Row").innerHTML = mag7.map(mItem => `<span class="mag7-chip">${mItem.name || mItem.symbol || "--"} ${fmtSigned(mItem.chg_pct)}</span>`).join("");
         const banner = document.getElementById("overallLight");
         const lightKey = sentiment.overall_light || "yellow";
