@@ -1,4 +1,4 @@
-import { fetchMarketClose, getTodayBj } from "../_lib/market-close.js";
+import { fetchMarketCloseRecent, getTodayBj } from "../_lib/market-close.js";
 
 const EDGE_CACHE_TTL_SECONDS = 1800;
 
@@ -34,7 +34,7 @@ export async function onRequestGet(context = {}) {
     } catch {}
   }
 
-  const item = await fetchMarketClose(todayBj).catch(() => null);
+  const item = await fetchMarketCloseRecent(todayBj).catch(() => null);
   const payload = JSON.stringify({ ok: true, date: todayBj, item: item || null });
 
   // 有稿时允许短期缓存（EdgeOne/浏览器最多 10 分钟、CF 边缘 30 分钟）；无稿或失败严禁缓存，防止 EdgeOne 锁死空态

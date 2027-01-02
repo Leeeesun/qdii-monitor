@@ -4,6 +4,14 @@ export function getTodayBj(nowMs = Date.now()) {
   return new Date(nowMs + 8 * 3600 * 1000).toISOString().slice(0, 10);
 }
 
+// 最近 N 天的北京时间日期（含今天，降序）；页面接口周末/假期回退最近交易日稿用
+export function getRecentDatesBj(todayBj = getTodayBj(), days = 4) {
+  const base = Date.parse(`${todayBj}T00:00:00Z`);
+  return Array.from({ length: days }, (_, i) =>
+    new Date(base - i * 86400000).toISOString().slice(0, 10)
+  );
+}
+
 export function trimCloseExcerpt(raw, maxLen = 300) {
   let text = String(raw || "")
     .replace(/<[^>]+>/g, "")
@@ -18,7 +26,9 @@ export function trimCloseExcerpt(raw, maxLen = 300) {
 }
 
 // 主源：新浪财经·环球市场播报（美股滚动 API lid=2518），纯脚本零 token
-export async function fetchSinaClose(todayBj) {
+export async function fetchSinaClose(todayBj, allowedDates = null) {
+  const dates = new Set(allowedDates || [todayBj]);
+  let foundDate = null;
   try {
     let found = null;
     for (let page = 1; page <= 3 && !found; page++) {
@@ -35,7 +45,9 @@ export async function fetchSinaClose(todayBj) {
         const ctime = Number(it.ctime);
         if (!Number.isFinite(ctime)) return false;
         const d = new Date(ctime * 1000 + 8 * 3600 * 1000).toISOString().slice(0, 10);
-        return d === todayBj && /^\d+月\d+日(美股)?收盘[：:]/.test(it.title);
+        if (!dates.has(d) || !/^\d+月\d+日(美股)?收盘[：:]/.test(it.title)) return false;
+        foundDate = d;
+        return true;
       });
     }
     if (!found) return null;
@@ -59,6 +71,7 @@ export async function fetchSinaClose(todayBj) {
     } catch {}
 
     return {
+      date: foundDate,
       source: "新浪美股",
       title: found.title,
       excerpt: trimCloseExcerpt(excerpt),
@@ -70,9 +83,10 @@ export async function fetchSinaClose(todayBj) {
 }
 
 // 备源：东方财富·全球频道（column=351，覆盖「全球市场」与转载「美股收盘」）
-export async function fetchEastmoneyClose(todayBj) {
+export async function fetchEastmoneyClose(todayBj, allowedDates = null) {
+  const dates = new Set(allowedDates || [todayBj]);
   try {
-    const isToday = (it) => typeof it?.showTime === "string" && it.showTime.slice(0, 10) === todayBj;
+    const inDates = (it) => typeof it?.showTime === "string" && dates.has(it.showTime.slice(0, 10));
     let found = null;
     for (let page = 1; page <= 3 && !found; page++) {
       const res = await fetch(
@@ -83,9 +97,23 @@ export async function fetchEastmoneyClose(todayBj) {
       const data = await res.json();
       const list = data?.data?.list;
       if (!Array.isArray(list) || !list.length) break;
-      found =
-        list.find((it) => isToday(it) && /^全球市场[：:]/.test(it.title || "") && (it.title || "").includes("美股")) ||
-        list.find((it) => isToday(it) && /^美股收盘[：:]/.test(it.title || ""));
+      // 列表按时间降序：先取最新日期，再在该日期内优先「全球市场」
+      const candidates = list.filter(
+        (it) =>
+          inDates(it) &&
+          ((/^全球市场[：:]/.test(it.title || "") && (it.title || "").includes("美股")) ||
+            /^美股收盘[：:]/.test(it.title || ""))
+      );
+      if (candidates.length) {
+        const latest = candidates[0].showTime.slice(0, 10);
+        found =
+          candidates.find(
+            (it) =>
+              it.showTime.slice(0, 10) === latest &&
+              /^全球市场[：:]/.test(it.title || "") &&
+              (it.title || "").includes("美股")
+          ) || candidates[0];
+      }
     }
     if (!found || !found.url) return null;
 
@@ -109,6 +137,7 @@ export async function fetchEastmoneyClose(todayBj) {
     } catch {}
 
     return {
+      date: found.showTime.slice(0, 10),
       source: "东方财富",
       title: found.title,
       excerpt: trimCloseExcerpt(excerpt),
@@ -122,4 +151,14 @@ export async function fetchEastmoneyClose(todayBj) {
 // 美股收盘稿统一入口：新浪美股主源 + 东方财富备源，抓不到静默返回 null
 export async function fetchMarketClose(todayBj = getTodayBj()) {
   return (await fetchSinaClose(todayBj)) || (await fetchEastmoneyClose(todayBj));
+}
+
+// 页面接口专用：允许最近 4 天内最新一篇（周末/美股假期显示最近交易日稿）；
+// Bark 日报仍走 fetchMarketClose 只认当天，不会重复推旧稿
+export async function fetchMarketCloseRecent(todayBj = getTodayBj(), days = 4) {
+  const dates = getRecentDatesBj(todayBj, days);
+  return (
+    (await fetchSinaClose(todayBj, dates)) ||
+    (await fetchEastmoneyClose(todayBj, dates))
+  );
 }
